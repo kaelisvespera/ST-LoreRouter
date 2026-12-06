@@ -31,10 +31,14 @@ test('manifest interceptor routes green entries and stages semantic hits at nati
         };
         export const prompts = new Map();
         export function setExtensionPrompt(key, text) { prompts.set(key, text); }
+        export let savedSettings = 0;
+        export function saveSettingsDebounced() { savedSettings++; }
     `);
     await writeFile(join(fixture, 'scripts', 'extensions.js'), `
         export const extension_settings = { st_lore_router: {
-            enabled: true, mode: 'local', booksInitialized: true, enabledBookIds: ['st:Town', 'st:Harbor'], routing: {
+            enabled: true, mode: 'local', booksInitialized: true, enabledBookIds: ['st:Town', 'st:Harbor'],
+            decisionKeys: ['***'], decisionApiKey: 'older-alias-key',
+            decisionKey: ' , *** , first-decision-key;second-decision-key\\nthird-decision-key', routing: {
                 enabled: true, endpoint: 'https://model.example/v1', model: 'flash', apiKey: 'fixture', timeoutMs: 1000,
                 rules: [
                     { book: 'Town', name: 'Archive', condition: 'Player seeks old records', linked: ['Map'] },
@@ -103,12 +107,17 @@ test('manifest interceptor routes green entries and stages semantic hits at nati
     await import(pathToFileURL(join(extension, manifest.js)));
     const interceptor = globalThis[manifest.generate_interceptor];
     const { ctx, extension_settings } = await import(pathToFileURL(join(fixture, 'scripts', 'extensions.js')));
-    const { prompts, eventSource, event_types } = await import(pathToFileURL(join(fixture, 'script.js')));
+    const script = await import(pathToFileURL(join(fixture, 'script.js')));
+    const { prompts, eventSource, event_types } = script;
     const { scan, book } = await import(pathToFileURL(join(fixture, 'scripts', 'world-info.js')));
     const nativeText = ctx.chat[0].mes;
 
     await interceptor(ctx.chat, 4096, () => {}, 'normal');
     assert.equal(calls, 1);
+    assert.equal(extension_settings.st_lore_router.decisionKey, 'first-decision-key');
+    assert.equal(Object.hasOwn(extension_settings.st_lore_router, 'decisionKeys'), false);
+    assert.equal(Object.hasOwn(extension_settings.st_lore_router, 'decisionApiKey'), false);
+    assert.equal(script.savedSettings, 1);
     const native = await scan('');
     assert.deepEqual(native.map(entry => entry.comment), ['Archive', 'Map', 'Lantern', 'Dock']);
     assert.equal(native[0].depth, 3);
@@ -125,6 +134,7 @@ test('manifest interceptor routes green entries and stages semantic hits at nati
 
     reply = '{"unexpected":true}';
     await interceptor(ctx.chat, 4096, () => {}, 'normal');
+    assert.equal(script.savedSettings, 1);
     assert.deepEqual((await scan('')).map(entry => entry.comment), ['Party', 'Lantern', 'Dock']);
     assert.deepEqual(JSON.parse(ctx.chatMetadata.variables['路由激活规则']), []);
     assert.equal(prompts.size, 0);
@@ -154,7 +164,7 @@ test('manifest interceptor routes green entries and stages semantic hits at nati
     extension_settings.st_lore_router.routing = {};
     extension_settings.cultivation_rule_router = Object.freeze({
         enabled: true,
-        api: Object.freeze({ url: 'https://model.example/v1', key: expectedKey, model: expectedModel }),
+        api: Object.freeze({ url: 'https://model.example/v1/chat/completions/', key: expectedKey, model: expectedModel }),
         filters: { Town: { 1: { enabled: true, condition: 'Find records', linked: [2] } } },
     });
     await interceptor(ctx.chat, 4096, () => {}, 'normal');
@@ -162,6 +172,13 @@ test('manifest interceptor routes green entries and stages semantic hits at nati
     assert.deepEqual((await scan('')).map(entry => entry.comment), ['Archive', 'Map', 'Party', 'Lantern', 'Dock']);
     assert.deepEqual(JSON.parse(ctx.chatMetadata.variables['路由激活规则']), ['Archive', 'Map']);
     assert.deepEqual(extension_settings.st_lore_router.routing, { version: 2 });
+
+    Object.assign(extension_settings.st_lore_router, { decisionKeys: [], decisionKey: '***', decisionApiKey: 'alias-key' });
+    await interceptor(ctx.chat, 4096, () => {}, 'quiet');
+    assert.equal(extension_settings.st_lore_router.decisionKey, 'alias-key');
+    assert.equal(Object.hasOwn(extension_settings.st_lore_router, 'decisionKeys'), false);
+    assert.equal(Object.hasOwn(extension_settings.st_lore_router, 'decisionApiKey'), false);
+    assert.equal(script.savedSettings, 2);
 });
 
 test('a different semantic pool cannot reuse hits from a pool with the same size', async () => {

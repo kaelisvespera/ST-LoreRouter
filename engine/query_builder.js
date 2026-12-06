@@ -279,11 +279,18 @@ export function createTimeoutAbort(parentSignal, timeoutMs) {
     return { signal: controller.signal, cleanup };
 }
 
-function resolveChatEndpoint(endpoint) {
-    const trimmed = String(endpoint || '').trim().replace(/\/+$/, '');
-    if (!trimmed) return '';
-    if (/\/chat\/completions$/i.test(trimmed)) return trimmed;
-    return `${trimmed}/chat/completions`;
+export function resolveChatEndpoint(endpoint) {
+    let url;
+    try {
+        url = new URL(String(endpoint || '').trim());
+    } catch {
+        return '';
+    }
+    if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) return '';
+    const path = url.pathname.replace(/\/+$/, '');
+    url.pathname = /\/chat\/completions$/i.test(path) ? path : `${path}/chat/completions`;
+    url.hash = '';
+    return url.href;
 }
 
 function parseIntentOutput(raw) {

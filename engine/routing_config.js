@@ -1,4 +1,5 @@
 import { getRouteKey } from './rule_router.js';
+import { resolveChatEndpoint } from './query_builder.js';
 
 export const DEFAULT_ROUTING = {
     enabled: false,
@@ -133,20 +134,11 @@ export function fetchModelForHost(url, init) {
 }
 
 export async function requestFlashCompletion({ messages, settings, signal }, fetchImpl = fetchModelForHost) {
-    let url;
-    try {
-        url = new URL(settings.endpoint.trim());
-        if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) throw new Error();
-    } catch {
-        throw new Error('路由 API 地址需要是有效的 HTTP(S) URL。');
-    }
-
-    const path = url.pathname.replace(/\/+$/, '');
-    url.pathname = path.endsWith('/chat/completions') ? path : `${path}/chat/completions`;
-    url.hash = '';
+    const endpoint = resolveChatEndpoint(settings.endpoint);
+    if (!endpoint) throw new Error('路由 API 地址需要是有效的 HTTP(S) URL。');
     const headers = { 'Content-Type': 'application/json' };
     if (settings.apiKey?.trim()) headers.Authorization = `Bearer ${settings.apiKey.trim()}`;
-    const response = await fetchImpl(url.href, {
+    const response = await fetchImpl(endpoint, {
         method: 'POST',
         headers,
         body: JSON.stringify({ model: settings.model.trim(), messages, stream: false }),

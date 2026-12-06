@@ -1,5 +1,23 @@
 const ENTRY_ID = 'lorerouter_extension_container';
 
+export function bindPopupBackdrop(dialog) {
+    let pressedOutside = false;
+    function isOutside(event) {
+        if (event.target !== dialog) return false;
+        const { left, right, top, bottom } = dialog.getBoundingClientRect();
+        return event.clientX < left || event.clientX >= right || event.clientY < top || event.clientY >= bottom;
+    }
+    dialog.addEventListener('pointerdown', event => {
+        pressedOutside = event.button === 0 && isOutside(event);
+    });
+    dialog.addEventListener('pointercancel', () => { pressedOutside = false; });
+    dialog.addEventListener('click', event => {
+        const shouldClose = pressedOutside && isOutside(event);
+        pressedOutside = false;
+        if (shouldClose) dialog.close();
+    });
+}
+
 export function mountSettingsEntry(doc, mountPanel, launch) {
     const target = doc.getElementById('extensions_settings2') || doc.getElementById('extensions_settings');
     if (!target || doc.getElementById(ENTRY_ID)) return null;

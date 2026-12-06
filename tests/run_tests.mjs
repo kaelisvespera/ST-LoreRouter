@@ -168,6 +168,7 @@ test('Test 6: 全量分块并发 Rerank 模式——无关键词隐喻也能精�
     let calls = 0;
     const mockFetch = async (_url, init) => {
         calls++;
+        assert.equal(_url, 'https://mock.local/v1/rerank');
         const body = JSON.parse(init.body);
         return createJsonResponse({
             results: body.documents.map((doc, idx) => ({
@@ -202,6 +203,53 @@ test('Test 6: 全量分块并发 Rerank 模式——无关键词隐喻也能精�
 
     assert.ok(calls >= 3, `11 条绿灯按 chunkSize=4 应分 3 块并发全扫，实际 ${calls}`);
     assert.ok(res.selected.some((s) => s.id === 'demo:2'), '无关键词隐喻必须命中缚魂银契');
+});
+
+test('Rerank 支持 OpenAI 兼容基础地址和完整聊天端点', async () => {
+    const parsed = parseWorldbookJson(DEMO_RAW, { bookId: 'chat-rerank' });
+    const query = '她攥住发凉的左手腕，皮肤下像有一圈铁丝收紧。';
+    let calls = 0;
+    const runChat = async (url, init) => {
+        calls++;
+        assert.equal(url, 'https://mock.local/v1/chat/completions');
+        assert.equal(init.headers.Authorization, 'Bearer example');
+        const body = JSON.parse(init.body);
+        assert.equal(body.model, 'chat-model');
+        assert.equal(body.messages[0].role, 'system');
+        const input = JSON.parse(body.messages[1].content);
+        assert.ok(input.query.includes(query));
+        const results = input.documents.map((document, index) => ({
+            index,
+            score: document.includes('缚魂银契') ? 0.94 : 0.09,
+        }));
+        return createJsonResponse({
+            choices: [{ message: { content: '```json\n' + JSON.stringify({ results }) + '\n```' } }],
+        });
+    };
+
+    const result = await runSemanticWorldbookSearch({
+        entries: parsed.entries,
+        chatMessages: [{ is_user: true, mes: query }],
+        config: {
+            mode: 'rerank', rerankFormat: 'chat', rerankBase: 'https://mock.local/v1',
+            rerankModel: 'chat-model', rerankKey: 'example', rerankChunkSize: 4, bypassCache: true,
+        },
+        fetchImpl: runChat,
+    });
+    assert.equal(result.modeUsed, 'rerank');
+    assert.equal(calls, 3);
+    assert.ok(result.selected.some(item => item.id === 'chat-rerank:2'));
+
+    const direct = await requestRerankApi(query, ['无关', '缚魂银契'], {
+        baseUrl: 'https://mock.local/v1/chat/completions/', model: 'chat-model', apiKey: 'example',
+    }, { fetchImpl: runChat });
+    assert.deepEqual(direct, [{ index: 0, relevanceScore: 0.09 }, { index: 1, relevanceScore: 0.94 }]);
+
+    await assert.rejects(requestRerankApi(query, ['无关'], {
+        baseUrl: 'https://mock.local/v1/chat/completions', model: 'chat-model',
+    }, {
+        fetchImpl: async () => createJsonResponse({ choices: [{ message: { content: '{"results":[{"index":2,"score":1}]}' } }] }),
+    }), /未返回有效的条目分数/);
 });
 
 test('Test 7: Hybrid 模式——日常闲聊下黑历史因 vibe < 0.25 被防出戏硬拦截', async () => {
@@ -273,7 +321,9 @@ test('Test 8: 1-shot LLM 意图拆解——潜台词改写后精准召回目标�
     const subtext = '他伸手按住腰间那块缠着褪色灰布的冰凉老伙计，准备一剑劈开眼前的以太屏障。';
 
     let llmCalls = 0;
-    const mockFetch = async () => {
+    const mockFetch = async (url, init) => {
+        assert.equal(url, 'https://mock-llm.local/v1/chat/completions?tenant=rewrite');
+        assert.equal(init.headers.Authorization, 'Bearer sk');
         llmCalls++;
         return createJsonResponse({
             choices: [{
@@ -289,7 +339,7 @@ test('Test 8: 1-shot LLM 意图拆解——潜台词改写后精准召回目标�
     };
 
     const rw = await rewriteIntentWithLlm(subtext, {
-        baseUrl: 'https://mock-llm.local/v1',
+        baseUrl: 'https://mock-llm.local/v1/?tenant=rewrite',
         apiKey: 'sk',
         model: 'gpt-4o-mini',
     }, { fetchImpl: mockFetch });
@@ -304,7 +354,7 @@ test('Test 8: 1-shot LLM 意图拆解——潜台词改写后精准召回目标�
         config: {
             mode: 'local',
             llmIntentRewrite: true,
-            llmBase: 'https://mock-llm.local/v1',
+            llmBase: 'https://mock-llm.local/v1/chat/completions/?tenant=rewrite',
             llmKey: 'sk',
             llmModel: 'gpt-4o-mini',
         },
@@ -482,10 +532,12 @@ test('Test 13: 默认不硬编码 max_tokens/temperature/关思考，且 0=不�
     assert.ok(fullCard.length > 2500, 'maxChars=0 时应完整输出不截断');
 });
 
-test('Test 14: OpenAI 兼容 /chat/completions 作为 Decision 后端可正常解析与防出戏拦截', async () => {
+test('Test 14: Decision 通过 OpenAI 兼容基础地址调用模型并拦截低氛围分条目', async () => {
     const parsed = parseWorldbookJson(DEMO_RAW, { bookId: 'demo' });
     let capturedDecisionBody = null;
-    const mockOpenAiDecision = async (_url, init) => {
+    const mockOpenAiDecision = async (url, init) => {
+        assert.equal(url, 'https://proxy.example.com/v1/chat/completions?tenant=decision');
+        assert.equal(init.headers.Authorization, 'Bearer sk-test');
         capturedDecisionBody = JSON.parse(init.body);
         const userText = capturedDecisionBody.messages[1].content;
         const decisions = [];
@@ -512,7 +564,7 @@ test('Test 14: OpenAI 兼容 /chat/completions 作为 Decision 后端可正常�
         chatMessages: [{ is_user: true, name: '林雾', mes: '阳光真好，一起去街角买杯咖啡吧。' }],
         config: {
             mode: 'decision',
-            decisionBase: 'https://proxy.example.com/v1/chat/completions',
+            decisionBase: 'https://proxy.example.com/v1/?tenant=decision',
             decisionKey: 'sk-test',
             decisionModel: 'gpt-4o-mini',
             vibeFloor: 0.25,
@@ -583,38 +635,48 @@ test('Test 16: Decision 非法字符串分数不得产生 NaN 穿透拦截，且
     assert.equal(emptyRes.pinned.length, 1);
 });
 
-test('Test 17: Decision 多 Key 轮询均衡分发与 429 瞬时切换冷却', async () => {
-    clearSwipeCache();
+test('Test 17: Decision 始终使用同一个 Key，429 时直接返回错误', async () => {
     const usedKeys = [];
-    const rrFetch = async (_url, init) => {
-        const k = init.headers['x-goog-api-key'] || init.headers.Authorization;
-        usedKeys.push(k);
-        return createJsonResponse({ answers: { r_0: { score: 2 }, v_0: { noul: 0.9 }, n_0: { noul: 0.9 } } });
+    let status = 429;
+    const fetchImpl = async (url, init) => {
+        assert.equal(url, 'https://generativelanguage.googleapis.com/v1beta/decisions');
+        usedKeys.push(init.headers['x-goog-api-key']);
+        return createJsonResponse({ answers: { r_0: { score: 2 } } }, status);
     };
+    const cfg = { decisionKey: 'AIzaTest', decisionModel: 'gemini-decision-1' };
+    const questions = { r_0: { type: 'score' } };
+    await assert.rejects(requestDecisionApi('[E0] a', questions, cfg, { fetchImpl }), /Decision HTTP 429/);
+    assert.deepEqual(usedKeys, ['AIzaTest']);
+    status = 200;
+    const result = await requestDecisionApi('[E0] b', questions, cfg, { fetchImpl });
+    assert.equal(result.answers.r_0.score, 2);
+    assert.deepEqual(usedKeys, ['AIzaTest', 'AIzaTest']);
+});
 
-    const cfg = { decisionKey: 'AIzaKey1\nAIzaKey2, AIzaKey3', decisionModel: 'gemini-decision-1' };
-    await requestDecisionApi('[E0] a', { r_0: { type: 'score' } }, cfg, { fetchImpl: rrFetch });
-    await requestDecisionApi('[E0] b', { r_0: { type: 'score' } }, cfg, { fetchImpl: rrFetch });
-    await requestDecisionApi('[E0] c', { r_0: { type: 'score' } }, cfg, { fetchImpl: rrFetch });
-    assert.deepEqual(usedKeys, ['AIzaKey1', 'AIzaKey2', 'AIzaKey3'], '连续 3 次请求应按顺序轮询 3 把 Key');
+test('Decision 保持完整 Chat Completions、Decisions、SystemOne 地址及各自请求格式', async () => {
+    const questions = { r_0: { type: 'score' } };
+    const fetchImpl = async (url, init) => createJsonResponse({
+        url,
+        body: JSON.parse(init.body),
+        headers: init.headers,
+    });
+    const chatUrl = 'https://gateway.example/v1/chat/completions?tenant=chat';
+    const chat = await requestDecisionApi('[E0] x', questions, { apiKey: 'test', baseUrl: chatUrl, model: 'subq-custom' }, { fetchImpl });
+    assert.equal(chat.url, chatUrl);
+    assert.equal(chat.headers.Authorization, 'Bearer test');
+    assert.equal(chat.body.messages[1].content, '[E0] x');
 
-    // 429 failover + cooldown test
-    clearSwipeCache();
-    const failoverKeys = [];
-    const rlFetch = async (_url, init) => {
-        const k = init.headers['x-goog-api-key'];
-        failoverKeys.push(k);
-        if (k === 'AIzaKey1') return createJsonResponse({ error: 'rate limited' }, 429);
-        return createJsonResponse({ answers: { r_0: { score: 2 }, v_0: { noul: 0.9 }, n_0: { noul: 0.9 } } });
-    };
+    const decisionsUrl = 'https://gateway.example/decisions?tenant=native';
+    const decisions = await requestDecisionApi('[E0] x', questions, { apiKey: 'test', baseUrl: decisionsUrl }, { fetchImpl });
+    assert.equal(decisions.url, decisionsUrl);
+    assert.equal(decisions.body.input, '[E0] x');
+    assert.deepEqual(decisions.body.questions, questions);
 
-    const res1 = await requestDecisionApi('[E0] x', { r_0: { type: 'score' } }, { decisionKey: 'AIzaKey1,AIzaKey2' }, { fetchImpl: rlFetch });
-    assert.ok(res1.answers, 'Key1 触发 429 后应瞬时切换至 Key2 成功返回');
-    assert.deepEqual(failoverKeys, ['AIzaKey1', 'AIzaKey2']);
-
-    failoverKeys.length = 0;
-    await requestDecisionApi('[E0] y', { r_0: { type: 'score' } }, { decisionKey: 'AIzaKey1,AIzaKey2' }, { fetchImpl: rlFetch });
-    assert.deepEqual(failoverKeys, ['AIzaKey2'], '冷却期内的 Key1 应直接跳过，避免重复撞 429');
+    const systemOneUrl = 'https://gateway.example/v1/systemone?tenant=native';
+    const systemOne = await requestDecisionApi('[E0] x', questions, { apiKey: 'test', baseUrl: systemOneUrl }, { fetchImpl });
+    assert.equal(systemOne.url, systemOneUrl);
+    assert.equal(systemOne.body.state, '[E0] x');
+    assert.deepEqual(systemOne.body.questions, questions);
 });
 
 let passed = 0;

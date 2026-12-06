@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mountSettingsEntry, mountWandEntry, openSettingsEntry } from '../ui/settings_entry.js';
+import { bindPopupBackdrop, mountSettingsEntry, mountWandEntry, openSettingsEntry } from '../ui/settings_entry.js';
 
 function makeDocument(...ids) {
     function createElement(tag = 'div') {
@@ -80,4 +80,30 @@ test('mounts in the first extension column when it is the only column', () => {
     mountSettingsEntry(doc, () => ({ }));
     assert.equal(doc.getElementById('extensions_settings').children.length, 1);
     assert.equal(mountSettingsEntry(makeDocument(), () => assert.fail('there is no host drawer')), null);
+});
+
+test('dismisses only a complete primary tap outside the popup panel', () => {
+    const dlg = makeDocument().createElement('dialog');
+    let dismissals = 0;
+    dlg.getBoundingClientRect = () => ({ left: 15, top: 48, right: 375, bottom: 795 });
+    dlg.close = () => { dismissals++; };
+    bindPopupBackdrop(dlg);
+    const outside = { target: dlg, clientX: 200, clientY: 825, button: 0 };
+    const inside = { target: {}, clientX: 200, clientY: 235, button: 0 };
+
+    dlg.listeners.pointerdown(inside);
+    dlg.listeners.click(outside);
+    dlg.listeners.pointerdown(outside);
+    dlg.listeners.click({ ...inside, target: dlg });
+    dlg.listeners.pointerdown({ ...outside, button: 2 });
+    dlg.listeners.click(outside);
+    dlg.listeners.pointerdown(outside);
+    dlg.listeners.pointercancel();
+    dlg.listeners.click(outside);
+    assert.equal(dismissals, 0);
+
+    dlg.listeners.pointerdown(outside);
+    dlg.listeners.click(outside);
+    dlg.listeners.click(outside);
+    assert.equal(dismissals, 1);
 });

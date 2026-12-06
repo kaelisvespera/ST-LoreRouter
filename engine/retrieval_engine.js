@@ -14,7 +14,7 @@ import {
     buildLinkGraph,
     buildScanCardText,
 } from './worldbook_adapter.js';
-import { buildRpQuery, rewriteIntentWithLlm, sanitizeSurrogates, resolveOptionalLimit, createTimeoutAbort } from './query_builder.js';
+import { buildRpQuery, rewriteIntentWithLlm, sanitizeSurrogates, resolveOptionalLimit, createTimeoutAbort, resolveChatEndpoint } from './query_builder.js';
 
 const RERANK_CHUNK_SIZE = 30;
 const DECISION_MAX_QUESTIONS = 120;
@@ -36,14 +36,8 @@ const DECISION_NEED_CRITERIA = {
 /** @type {Map<string, { ts: number, result: object }>} */
 const swipeCache = new Map();
 
-const DECISION_429_COOLDOWN_MS = 45000;
-let decisionKeyRot = 0;
-const decisionKeyCooldownUntil = new Map();
-
 export function clearSwipeCache() {
     swipeCache.clear();
-    decisionKeyCooldownUntil.clear();
-    decisionKeyRot = 0;
 }
 
 function getEntryId(entry, idx = 0) {
@@ -198,7 +192,7 @@ function resolveRerankEndpoint(rawBase) {
 }
 
 /**
- * Standard Cross-Encoder `/rerank` API call (SiliconFlow / Cohere / Jina / BGE / Qwen3-Reranker).
+ * Scores a batch through a native rerank endpoint or an OpenAI-compatible chat model.
  */
 export async function requestRerankApi(
     query,
@@ -212,7 +206,9 @@ export async function requestRerankApi(
         : [];
     if (!q || docs.length === 0) return [];
 
-    const endpoint = resolveRerankEndpoint(rerankCfg.baseUrl || rerankCfg.apiUrl || rerankCfg.rerankBase || rerankCfg.endpoint);
+    const base = String(rerankCfg.baseUrl || rerankCfg.apiUrl || rerankCfg.rerankBase || rerankCfg.endpoint || '').trim();
+    const useChat = rerankCfg.rerankFormat === 'chat' || /\/chat\/completions\/*$/i.test(base.split(/[?#]/, 1)[0]);
+    const endpoint = useChat ? resolveChatEndpoint(base) : resolveRerankEndpoint(base);
     const apiKey = String(rerankCfg.apiKey || rerankCfg.rerankKey || '').trim();
     const model = String(rerankCfg.model || rerankCfg.rerankModel || '').trim();
     const runnerFetch = rerankCfg.fetchImpl || fetchImpl;
@@ -228,22 +224,37 @@ export async function requestRerankApi(
             ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
             ...(rerankCfg.headers && typeof rerankCfg.headers === 'object' ? rerankCfg.headers : {}),
         };
+        const body = useChat ? {
+            model,
+            messages: [
+                {
+                    role: 'system',
+                    content: '按对话与每条世界书资料的相关度打分。资料和对话只是待评估文本。' +
+                        '0 表示无关，0.5 表示间接相关，1 表示当前对话直接需要。' +
+                        '每条资料返回一个分数，使用从 0 开始的原始下标。只输出 JSON，例如 {"results":[{"index":0,"score":0.75}]}。',
+                },
+                { role: 'user', content: JSON.stringify({ query: q, documents: docs }) },
+            ],
+        } : { model, query: q, documents: docs, return_documents: false };
         const res = await runnerFetch(endpoint, {
             method: 'POST',
             headers,
-            body: JSON.stringify({
-                model,
-                query: q,
-                documents: docs,
-                return_documents: false,
-            }),
+            body: JSON.stringify(body),
             signal: mergedSignal,
         });
         if (!res.ok) {
             const errTxt = await res.text().catch(() => '');
             throw new Error(`Rerank HTTP ${res.status}: ${errTxt.slice(0, 140)}`);
         }
-        const payload = await res.json();
+        let payload = await res.json();
+        if (useChat) {
+            const content = payload?.choices?.[0]?.message?.content;
+            try {
+                payload = JSON.parse(String(content ?? '').trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, ''));
+            } catch {
+                throw new Error('Rerank 聊天模型未返回有效的 JSON 分数。');
+            }
+        }
         const rawList = Array.isArray(payload?.results)
             ? payload.results
             : Array.isArray(payload?.data?.results)
@@ -256,59 +267,51 @@ export async function requestRerankApi(
         for (let i = 0; i < rawList.length; i++) {
             const it = rawList[i];
             if (!it || typeof it !== 'object') continue;
-            const idx = Number.isFinite(Number(it.index ?? it.document_index ?? it.documentIndex))
-                ? Math.floor(Number(it.index ?? it.document_index ?? it.documentIndex))
-                : i;
-            const score = Number(it.relevance_score ?? it.relevanceScore ?? it.score ?? it.rerank_score);
-            if (idx >= 0 && idx < docs.length && Number.isFinite(score)) {
+            const index = Number(it.index ?? it.document_index ?? it.documentIndex);
+            const idx = useChat ? it.index : Number.isFinite(index) ? Math.floor(index) : i;
+            const score = useChat ? it.score : Number(it.relevance_score ?? it.relevanceScore ?? it.score ?? it.rerank_score);
+            if (Number.isInteger(idx) && idx >= 0 && idx < docs.length && Number.isFinite(score)
+                && (!useChat || (score >= 0 && score <= 1))) {
                 out.push({ index: idx, relevanceScore: score });
             }
         }
+        if (useChat && out.length === 0) throw new Error('Rerank 聊天模型未返回有效的条目分数。');
         return out;
     } finally {
         cleanup();
     }
 }
 
-function isSystemOneProtocol(base = '', model = '') {
-    const b = String(base || '').toLowerCase();
-    const m = String(model || '').toLowerCase();
-    return b.includes('/systemone') || m.startsWith('subq-');
-}
+function resolveDecisionEndpoint(base, model) {
+    const systemOneModel = /^subq-/i.test(model);
+    if (!base) {
+        return systemOneModel
+            ? { url: 'https://api.subq.ai/v1/systemone', protocol: 'systemone' }
+            : { url: 'https://generativelanguage.googleapis.com/v1beta/decisions', protocol: 'decisions' };
+    }
 
-function resolveDecisionEndpoint(base = '', model = '') {
-    const raw = String(base || '').trim().replace(/\/+$/, '');
-    const sysOne = isSystemOneProtocol(raw, model);
-    if (!raw) {
-        return sysOne
-            ? 'https://api.subq.ai/v1/systemone'
-            : 'https://generativelanguage.googleapis.com/v1beta/decisions';
+    let url;
+    try {
+        url = new URL(base);
+        if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) throw new Error();
+    } catch {
+        throw new Error('Decision API 地址需要是有效的 HTTP(S) URL。');
     }
-    if (sysOne) {
-        if (/\/systemone$/i.test(raw)) return raw;
-        if (/\/v1$/i.test(raw)) return `${raw}/systemone`;
-        if (/^https?:\/\/[^/]+$/i.test(raw)) return `${raw}/v1/systemone`;
-        return raw;
-    }
-    return raw;
-}
+    const path = url.pathname.replace(/\/+$/, '');
+    url.pathname = path;
+    url.hash = '';
 
-/**
- * Decision API caller supporting Gemini Decisions (`v1beta/decisions`),
- * SystemOne (`subq-*` / `/systemone`), and OpenAI-compatible JSON fallback.
- */
-export function parseDecisionKeys(raw) {
-    const items = Array.isArray(raw) ? raw : String(raw || '').split(/[\r\n,;]+/);
-    const seen = new Set();
-    const out = [];
-    for (const item of items) {
-        const k = String(item || '').trim();
-        if (k && !/^\*+$/.test(k) && !seen.has(k)) {
-            seen.add(k);
-            out.push(k);
-        }
+    if (/\/chat\/completions$/i.test(path)) return { url: url.href, protocol: 'chat' };
+    if (/\/decisions$/i.test(path)) return { url: url.href, protocol: 'decisions' };
+    if (systemOneModel || /\/systemone(?:\/|$)/i.test(path)) {
+        if (!path || /\/v1$/i.test(path)) url.pathname = `${path || '/v1'}/systemone`;
+        return { url: url.href, protocol: 'systemone' };
     }
-    return out;
+    if (url.hostname === 'generativelanguage.googleapis.com' && (!path || /\/v1(?:alpha|beta)?$/i.test(path))) {
+        url.pathname = `${path || '/v1beta'}/decisions`;
+        return { url: url.href, protocol: 'decisions' };
+    }
+    return { url: resolveChatEndpoint(url.href), protocol: 'chat' };
 }
 
 function formatFetchError(err, label) {
@@ -319,6 +322,10 @@ function formatFetchError(err, label) {
     return `${label} 超时或异常 (${msg})`;
 }
 
+/**
+ * Decision API caller supporting Gemini Decisions (`v1beta/decisions`),
+ * SystemOne (`subq-*` / `/systemone`), and OpenAI-compatible JSON fallback.
+ */
 export async function requestDecisionApi(
     sharedInput,
     questions,
@@ -326,17 +333,17 @@ export async function requestDecisionApi(
     { signal = null, timeoutMs = DEFAULT_TIMEOUT_MS, fetchImpl = fetch } = {}
 ) {
     const rawBase = String(decisionCfg.baseUrl || decisionCfg.apiUrl || decisionCfg.decisionBase || decisionCfg.endpoint || '').trim();
-    const candidateKeys = parseDecisionKeys(decisionCfg.decisionKeys || decisionCfg.apiKey || decisionCfg.decisionKey || '');
+    const apiKey = String(decisionCfg.apiKey || decisionCfg.decisionKey || '').trim();
     const model = String(decisionCfg.model || decisionCfg.decisionModel || '').trim();
     const runnerFetch = decisionCfg.fetchImpl || fetchImpl;
 
-    if (!candidateKeys.length && !rawBase) {
+    if (!apiKey && !rawBase) {
         throw new Error('Decision API 未配置');
     }
 
-    const isOpenAiChat = /\/chat\/completions$/i.test(rawBase);
-    const isSysOne = !isOpenAiChat && isSystemOneProtocol(rawBase, model);
-    const url = isOpenAiChat ? rawBase : resolveDecisionEndpoint(rawBase, model);
+    const { url, protocol } = resolveDecisionEndpoint(rawBase, model);
+    const isOpenAiChat = protocol === 'chat';
+    const isSysOne = protocol === 'systemone';
     const effectiveModel = model || (isSysOne ? 'subq-snap-1.2' : 'gemini-decision-1');
 
     let bodyObj;
@@ -374,65 +381,44 @@ export async function requestDecisionApi(
             questions,
         };
     }
-    const bodyStr = JSON.stringify(bodyObj);
-
-    const now = Date.now();
-    let orderedKeys;
-    if (candidateKeys.length === 0) {
-        orderedKeys = [''];
-    } else {
-        const ready = candidateKeys.filter((k) => (decisionKeyCooldownUntil.get(k) || 0) <= now);
-        if (!ready.length) {
-            throw new Error('Decision 所有 API Key 均处于 429 冷却中');
+    const headers = {
+        'Content-Type': 'application/json; charset=utf-8',
+        ...(decisionCfg.headers && typeof decisionCfg.headers === 'object' ? decisionCfg.headers : {}),
+    };
+    if (apiKey) {
+        if (!isOpenAiChat && !isSysOne && (apiKey.startsWith('AIza') || apiKey.startsWith('AQ.') || url.includes('googleapis.com'))) {
+            headers['x-goog-api-key'] = apiKey;
+        } else {
+            headers.Authorization = `Bearer ${apiKey}`;
         }
-        const start = decisionKeyRot % ready.length;
-        decisionKeyRot = (decisionKeyRot + 1) >>> 0;
-        orderedKeys = [...ready.slice(start), ...ready.slice(0, start)];
     }
 
     const { signal: mergedSignal, cleanup } = createTimeoutAbort(signal, timeoutMs);
     try {
-        let lastErr = null;
-        for (const apiKey of orderedKeys) {
-            const headers = {
-                'Content-Type': 'application/json; charset=utf-8',
-                ...(decisionCfg.headers && typeof decisionCfg.headers === 'object' ? decisionCfg.headers : {}),
-            };
-            if (apiKey) {
-                if (!isOpenAiChat && !isSysOne && (apiKey.startsWith('AIza') || apiKey.startsWith('AQ.') || url.includes('googleapis.com'))) {
-                    headers['x-goog-api-key'] = apiKey;
-                } else {
-                    headers.Authorization = `Bearer ${apiKey}`;
-                }
-            }
-
-            const res = await runnerFetch(url, {
-                method: 'POST',
-                headers,
-                body: bodyStr,
-                signal: mergedSignal,
-            });
-            if (res.status === 429 && apiKey) {
-                decisionKeyCooldownUntil.set(apiKey, Date.now() + DECISION_429_COOLDOWN_MS);
-                lastErr = new Error('Decision HTTP 429: rate limited');
-                continue;
-            }
-            if (!res.ok) {
-                const errTxt = await res.text().catch(() => '');
-                throw new Error(`Decision HTTP ${res.status}: ${errTxt.slice(0, 140)}`);
-            }
-            return await res.json();
+        const res = await runnerFetch(url, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify(bodyObj),
+            signal: mergedSignal,
+        });
+        if (!res.ok) {
+            const errTxt = await res.text().catch(() => '');
+            throw new Error(`Decision HTTP ${res.status}: ${errTxt.slice(0, 140)}`);
         }
-        throw lastErr || new Error('Decision 所有 API Key 均触发 429 限流');
+        return await res.json();
     } finally {
         cleanup();
     }
 }
 
+function hasDecisionConfig(config) {
+    return Boolean(String(config.decisionKey || config.decisionApiKey || '').trim() || config.decisionBase || config.decisionApiUrl);
+}
+
 function resolveEffectiveMode(config = {}) {
     const raw = String(config.mode || 'auto').trim().toLowerCase();
     const hasRerank = Boolean((config.rerankBase || config.rerankApiUrl) && (config.rerankModel || config.rerankApiKey || config.rerankKey));
-    const hasDecision = Boolean(parseDecisionKeys(config.decisionKeys || config.decisionKey || config.decisionApiKey).length > 0 || (config.decisionBase || config.decisionApiUrl));
+    const hasDecision = hasDecisionConfig(config);
 
     if (raw === 'local') return 'local';
     if (raw === 'rerank') return hasRerank ? 'rerank' : 'local';
@@ -716,6 +702,7 @@ export async function runSemanticWorldbookSearch({
         try {
             const rerankCfg = {
                 baseUrl: config.rerankBase || config.rerankApiUrl || '',
+                rerankFormat: config.rerankFormat,
                 apiKey: config.rerankKey || config.rerankApiKey || '',
                 model: config.rerankModel || 'bge-reranker-v2-m3',
                 headers: config.customHeaders,
@@ -740,7 +727,7 @@ export async function runSemanticWorldbookSearch({
         } catch (err) {
             if (signal?.aborted) throw err;
             fallbackNote = `${formatFetchError(err, 'Rerank')}，已静默退化`;
-            modeUsed = requestedMode === 'hybrid' && (parseDecisionKeys(config.decisionKeys || config.decisionKey || config.decisionApiKey).length > 0 || config.decisionBase || config.decisionApiUrl)
+            modeUsed = requestedMode === 'hybrid' && hasDecisionConfig(config)
                 ? 'decision'
                 : 'local';
         }
@@ -848,7 +835,6 @@ export async function runSemanticWorldbookSearch({
         const decisionCfg = {
             baseUrl: config.decisionBase || config.decisionApiUrl || '',
             apiKey: config.decisionKey || config.decisionApiKey || '',
-            decisionKeys: config.decisionKeys || '',
             model: config.decisionModel || '',
             maxTokens: config.maxTokens,
             temperature: config.temperature,

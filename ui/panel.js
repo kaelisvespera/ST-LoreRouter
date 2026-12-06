@@ -147,18 +147,18 @@ export function mountLoreSensePanel(container, controller) {
     const semantic = mountSemanticSection(controller, ui);
     const record = mountRecordSection(controller, showToast);
     const notes = disclosure('版本更新说明', [
+        el('h3', { text: 'v0.1.3' }),
+        el('ul', {}, [
+            el('li', { text: '直接打开 LoreRouter 主面板。点面板外或面板右上角即可关闭。' }),
+            el('li', { text: 'Decision 情境判断改用单个 API Key。旧配置里填了多个 Key 时，升级后沿用第一个。' }),
+            el('li', { text: '规则路由、Rerank、Decision 和意图拆解都可使用 OpenAI 兼容聊天接口。' }),
+        ]),
         el('h3', { text: 'v0.1.2' }),
         el('ul', {}, [
             el('li', { text: '扩展和魔法棒入口统一打开四页签界面。聊天页的状态条已移至本轮记录。' }),
             el('li', { text: '可以直接搜索、启停和编辑现有放行规则，模型设置合并到同一表单。' }),
             el('li', { text: '勾选自动扫描出的世界书即可检索。语义命中按条目的原位置注入。' }),
             el('li', { text: '补全规则路由、语义检索和模型设置的使用说明。' }),
-        ]),
-        el('h3', { text: 'v0.1.1' }),
-        el('ul', {}, [
-            el('li', { text: '新增使用说明，编辑规则时才展开表单。' }),
-            el('li', { text: '自动读取本机旧规则路由配置。' }),
-            el('li', { text: '菜单精简器可以识别扩展入口。' }),
         ]),
     ]);
     const guide = el('div', { className: 'lr-guide' }, [mountUsageGuide(el), notes]);
@@ -178,7 +178,7 @@ export function mountLoreSensePanel(container, controller) {
             el('h1', { text: 'LoreRouter' }), el('p', { className: 'lr-muted', text: '语义世界书' }),
         ])]),
         el('div', { className: 'lr-actions' }, [
-            button('v0.1.2', () => {
+            button('v0.1.3', () => {
                 activate('guide');
                 notes.open = true;
                 notes.querySelector('summary').focus();
@@ -187,12 +187,14 @@ export function mountLoreSensePanel(container, controller) {
             typeof controller.onClose === 'function' ? el('button', { type: 'button', className: 'lr-button lr-close', text: '×', 'aria-label': '关闭 LoreRouter', onClick: controller.onClose }) : null,
         ]),
     ]);
-    const root = el('div', { className: 'loresense-root lr-workspace' }, [header, tabs, ...TABS.map(({ id }) => {
+    const root = container.tagName === 'DIALOG' ? container : el('div');
+    root.classList.add('loresense-root', 'lr-workspace');
+    root.replaceChildren(header, tabs, ...TABS.map(({ id }) => {
         const page = el('section', { id: `lorerouter-view-${id}`, className: 'lr-page', role: 'tabpanel', 'aria-labelledby': `lorerouter-tab-${id}` }, [content[id]]);
         pages.set(id, page);
         return page;
-    }), notice]);
-    container.replaceChildren(root);
+    }), notice);
+    if (root !== container) container.replaceChildren(root);
     guide.addEventListener('click', (event) => {
         const target = event.target.closest?.('[data-visit]');
         if (!target || !pages.has(target.dataset.visit)) return;

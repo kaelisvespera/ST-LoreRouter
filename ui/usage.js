@@ -27,8 +27,8 @@ export function mountUsageGuide(el) {
             ),
             definitions([
                 ['纯本地', '用关键词和文本相关度挑条目。关闭意图拆解时无需配置接口。'],
-                ['Rerank · 重排', '给对话和条目的相关程度排序，适合关键词经常换说法的对话。使用支持 /rerank 的服务，填基础地址或完整端点。'],
-                ['Decision · 情境判断', '同时评估相关程度、场景氛围和下一轮是否用得上。用普通 OpenAI 兼容聊天模型时，填完整的 /chat/completions 端点。'],
+                ['Rerank · 重排', '给候选条目按相关程度排序。支持专用重排服务，也可以把接口类型选为「OpenAI 兼容聊天接口」，用普通聊天模型给条目打分。'],
+                ['Decision · 情境判断', '同时评估相关程度、场景氛围和下一轮是否用得上。填一个 API Key。API 地址可用 OpenAI 兼容地址，留空则使用默认 Gemini 入口。'],
                 ['Hybrid · 混合', '先用 Rerank 缩小候选，再用 Decision 复核。两个模型接口都要填写。'],
                 ['自动与意图拆解', '自动会根据已配置的接口选模式。意图拆解是单独的可选调用，例如先把「那里怎么走」改写成「码头路线」，再检索。'],
             ]),
@@ -36,7 +36,7 @@ export function mountUsageGuide(el) {
         ]),
         section('API 地址、模型 ID 和 Key 分别是什么', [
             definitions([
-                ['API 地址', '服务商提供的接口地址。规则路由和意图拆解可填 OpenAI 兼容的版本根路径（如 https://api.example.com/v1），也可填完整的 /chat/completions 地址。'],
+                ['API 地址', '规则路由、Rerank、Decision 和意图拆解都支持 OpenAI 兼容聊天接口。填版本根地址（如 https://api.example.com/v1），或填完整的 /chat/completions 地址。Rerank 用基础地址时按服务类型选择接口。'],
                 ['模型 ID', '服务商实际接收的模型名称。同一个地址可能提供多个模型。为路由填的聊天模型、为语义检索填的重排模型各自独立生效。'],
                 ['API Key', '服务商发给你的调用凭证。字段显示「已填写」时可继续使用当前 Key。换 Key 可以直接输入新的，清除后可重新填写。'],
             ]),

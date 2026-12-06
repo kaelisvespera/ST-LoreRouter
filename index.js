@@ -14,7 +14,7 @@ import { DEFAULT_ROUTING, fetchModelForHost, requestFlashCompletion, resolveRout
 import { listNativeWorldbooks } from './engine/native_books.js';
 import { applySemanticHitsToWorldInfo } from './engine/native_injection.js';
 import { mountLoreSensePanel } from './ui/panel.js';
-import { mountSettingsEntry, mountWandEntry, openSettingsEntry } from './ui/settings_entry.js';
+import { bindPopupBackdrop, mountSettingsEntry, mountWandEntry, openSettingsEntry } from './ui/settings_entry.js';
 
 const MODULE_NAME = 'st_lore_router';
 
@@ -26,6 +26,7 @@ const DEFAULT_CONFIG = {
     timeoutMs: 2500,
     vibeFloor: 0.25,
     scanDepth: 2,
+    rerankFormat: 'rerank',
     rerankBase: '',
     rerankKey: '',
     rerankModel: 'BAAI/bge-reranker-v2-m3',
@@ -79,6 +80,17 @@ function getConfig() {
     const cfg = extension_settings[MODULE_NAME];
     for (const [k, v] of Object.entries(DEFAULT_CONFIG)) {
         if (cfg[k] === undefined) cfg[k] = Array.isArray(v) ? [...v] : v;
+    }
+    const decisionKey = [cfg.decisionKeys, cfg.decisionKey, cfg.decisionApiKey]
+        .flat()
+        .flatMap(value => String(value || '').split(/[\r\n,;]+/))
+        .map(key => key.trim())
+        .find(key => key && !/^\*+$/.test(key)) || '';
+    if (cfg.decisionKey !== decisionKey || Object.hasOwn(cfg, 'decisionKeys') || Object.hasOwn(cfg, 'decisionApiKey')) {
+        cfg.decisionKey = decisionKey;
+        delete cfg.decisionKeys;
+        delete cfg.decisionApiKey;
+        saveSettingsDebounced();
     }
     cfg.routing = upgradeRoutingConfig(cfg.routing && typeof cfg.routing === 'object' ? cfg.routing : {});
     return cfg;
@@ -448,25 +460,21 @@ function registerSlashCommands() {
 
 async function initExtension() {
     const controller = createUiController();
-    const ctx = getContext();
-    if (typeof ctx?.callGenericPopup === 'function' && ctx.POPUP_TYPE?.DISPLAY !== undefined) {
-        const content = document.createElement('div');
-        content.className = 'lorerouter-popup-content';
-        panelView = mountLoreSensePanel(content, controller);
-        let showing = false;
+    const dialog = document.createElement('dialog');
+    if (typeof dialog.showModal === 'function') {
+        dialog.className = 'lr-dialog';
+        dialog.setAttribute('aria-label', 'LoreRouter 语义世界书');
+        panelView = mountLoreSensePanel(dialog, { ...controller, onClose: () => dialog.close() });
+        bindPopupBackdrop(dialog);
+        document.body.append(dialog);
         openPanel = async () => {
-            if (showing) return;
-            showing = true;
+            if (dialog.open) return;
             try {
+                dialog.showModal();
                 void refreshBooksList();
-                await ctx.callGenericPopup(content, ctx.POPUP_TYPE.DISPLAY, '', {
-                    wide: true, large: true, allowVerticalScrolling: true,
-                    onOpen: () => panelView.activate(undefined, { refresh: true }),
-                });
+                await panelView.activate(undefined, { refresh: true });
             } catch (error) {
                 console.warn('[LoreRouter] Settings panel failed to open:', error);
-            } finally {
-                showing = false;
             }
         };
         mountSettingsEntry(document, () => null, openPanel);

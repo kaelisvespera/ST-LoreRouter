@@ -111,19 +111,25 @@ export function mountSemanticSection(controller, ui) {
     const fields = new Map();
     const limits = new Map();
     const inputField = (key, title, type = 'text', attrs = {}, target = fields) => {
-        const input = el(type === 'textarea' ? 'textarea' : 'input', { className: 'lr-control', type: type === 'textarea' ? undefined : type, ...attrs });
+        const input = el('input', { className: 'lr-control', type, ...attrs });
         target.set(key, input);
         return field(title, input);
     };
+    const rerankFormat = el('select', { className: 'lr-control' }, [
+        el('option', { value: 'rerank', text: '专用重排接口' }),
+        el('option', { value: 'chat', text: 'OpenAI 兼容聊天接口' }),
+    ]);
+    fields.set('rerankFormat', rerankFormat);
     const rerank = el('div', { className: 'lr-model-group' }, [
         el('h3', { text: 'Rerank 重排接口' }),
-        inputField('rerankBase', 'API 地址', 'url', { placeholder: 'https://api.siliconflow.cn/v1' }),
+        field('接口类型', rerankFormat),
+        inputField('rerankBase', 'API 地址', 'url', { placeholder: 'https://api.example.com/v1' }),
         el('div', { className: 'lr-grid' }, [inputField('rerankModel', '模型 ID'), inputField('rerankKey', 'API Key', 'password', { autocomplete: 'new-password' })]),
     ]);
     const decision = el('div', { className: 'lr-model-group' }, [
         el('h3', { text: 'Decision 情境判断接口' }),
-        inputField('decisionBase', 'API 地址', 'url', { placeholder: '留空使用默认 Gemini 入口' }),
-        el('div', { className: 'lr-grid' }, [inputField('decisionModel', '模型 ID'), inputField('decisionKey', 'API Key', 'textarea', { rows: 2, placeholder: '多个 Key 可用换行或逗号分隔' })]),
+        inputField('decisionBase', 'API 地址', 'url', { placeholder: 'OpenAI 兼容地址，留空用 Gemini' }),
+        el('div', { className: 'lr-grid' }, [inputField('decisionModel', '模型 ID'), inputField('decisionKey', 'API Key', 'password', { autocomplete: 'new-password' })]),
     ]);
     const save = el('button', { type: 'submit', className: 'lr-button lr-button-primary', text: '保存检索设置' });
     const modelForm = el('form', { className: 'lr-form', onInput: () => { modelDirty = true; }, onChange: () => { modelDirty = true; }, onSubmit: saveSettings }, [
@@ -185,6 +191,7 @@ export function mountSemanticSection(controller, ui) {
         mode.value = cfg.mode || 'auto';
         intent.checked = Boolean(cfg.llmIntentRewrite);
         for (const [key, input] of fields) input.value = cfg[key] ?? '';
+        rerankFormat.value = cfg.rerankFormat || 'rerank';
         for (const [key, input] of limits) input.value = cfg.retrievalLimits?.[key] ?? '';
         updateModeFields();
     }
