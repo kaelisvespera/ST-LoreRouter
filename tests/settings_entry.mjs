@@ -1,14 +1,15 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mountSettingsEntry, openSettingsEntry } from '../ui/settings_entry.js';
+import { mountSettingsEntry, mountWandEntry, openSettingsEntry } from '../ui/settings_entry.js';
 
 function makeDocument(...ids) {
     function createElement(tag = 'div') {
         return {
-            tag, children: [], className: '', style: {}, attrs: {},
+            tag, children: [], className: '', style: {}, attrs: {}, listeners: {},
             append(...children) { this.children.push(...children); },
             appendChild(child) { this.append(child); },
             setAttribute(name, value) { this.attrs[name] = value; },
+            addEventListener(name, listener) { this.listeners[name] = listener; },
             querySelector(selector) {
                 const classes = selector.slice(1).split('.');
                 return this.children.find(child => classes.every(name => child.className.split(' ').includes(name))) ?? null;
@@ -41,7 +42,8 @@ test('menu cleaner can discover the named LoreRouter drawer and move its setting
     assert.equal(drawer.id, 'lorerouter_extension_container');
     assert.equal(drawer.className, 'inline-drawer');
     const header = drawer.querySelector('.inline-drawer-header');
-    assert.equal(header.tag, 'button');
+    assert.equal(header.tag, 'div');
+    assert.equal(header.attrs.role, 'button');
     assert.equal(header.children[0].textContent, 'LoreRouter 语义世界书');
     assert.equal(header.attrs['aria-controls'], mounted.id);
     assert.equal(drawer.querySelector('.inline-drawer-content'), mounted);
@@ -55,6 +57,22 @@ test('menu cleaner can discover the named LoreRouter drawer and move its setting
     assert.equal(header.focused, true);
     drawer.style.display = 'none';
     assert.equal(openSettingsEntry(doc), false);
+});
+
+test('the native extension row and the wand both launch the same panel', () => {
+    const doc = makeDocument('extensions_settings2', 'extensionsMenu');
+    let launches = 0;
+    const launch = () => { launches++; };
+    mountSettingsEntry(doc, () => null, launch);
+    mountWandEntry(doc, launch);
+    mountWandEntry(doc, launch);
+    const header = doc.getElementById('lorerouter_extension_container').querySelector('.inline-drawer-header');
+    const menu = doc.getElementById('extensionsMenu');
+    assert.equal(menu.children.length, 1);
+    assert.equal(header.attrs['aria-haspopup'], 'dialog');
+    header.listeners.click({ stopPropagation() {} });
+    menu.children[0].children[0].listeners.keydown({ key: 'Enter', stopPropagation() {}, preventDefault() {} });
+    assert.equal(launches, 2);
 });
 
 test('mounts in the first extension column when it is the only column', () => {

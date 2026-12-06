@@ -1,6 +1,6 @@
 {
     "name": "st-lore-router",
-    "version": "0.1.1",
+    "version": "0.1.2",
     "description": "Semantic worldbooks and rule routing for TauriTavern and SillyTavern",
   "type": "module",
   "license": "MIT",
@@ -9,6 +9,6 @@
         "url": "https://github.com/kaelisvespera/ST-LoreRouter.git"
   },
   "scripts": {
-        "test": "node tests/run_tests.mjs && node --test tests/rule_router.mjs tests/routing_integration.mjs tests/legacy_routing_config.mjs tests/settings_entry.mjs"
+        "test": "node tests/run_tests.mjs && node --test tests/legacy_routing_config.mjs tests/native_books.mjs tests/native_injection.mjs tests/routing_integration.mjs tests/rule_router.mjs tests/settings_entry.mjs"
   }
 }

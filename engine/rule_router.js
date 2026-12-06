@@ -22,7 +22,7 @@ export function getRouteCandidates(entries = [], rules = []) {
 
     const candidates = new Map();
     for (const rule of rules) {
-        if (typeof rule?.condition !== 'string' || !rule.condition.trim()) continue;
+        if (rule?.enabled === false || typeof rule?.condition !== 'string' || !rule.condition.trim()) continue;
         const matches = entriesByName.get(JSON.stringify([rule.book, rule.name]));
         if (!matches) continue;
 

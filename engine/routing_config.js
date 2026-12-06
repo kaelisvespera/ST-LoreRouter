@@ -13,7 +13,7 @@ export const DEFAULT_ROUTING = {
 
 const UID_KEY = /^\d+$/;
 
-function readRuleRouterSettings(data, current, liveEntries) {
+function readRuleRouterSettings(data, current, liveEntries, includeInactive = false) {
     const liveNames = new Map();
     for (const entry of liveEntries) {
         const book = entry?.world ?? entry?.book;
@@ -35,7 +35,8 @@ function readRuleRouterSettings(data, current, liveEntries) {
             else if (liveName) names.set(key, liveName);
         }
         for (const [key, entry] of filters) {
-            if (entry?.enabled !== true || typeof entry.condition !== 'string' || !entry.condition.trim()) continue;
+            const condition = typeof entry?.condition === 'string' ? entry.condition.trim() : '';
+            if (!condition || (!includeInactive && entry?.enabled !== true)) continue;
             const name = names.get(key) ?? key;
             const linked = Array.isArray(entry.linked)
                 ? entry.linked.filter(link => typeof link === 'string' || Number.isInteger(link))
@@ -43,7 +44,9 @@ function readRuleRouterSettings(data, current, liveEntries) {
                         ?? (UID_KEY.test(String(link)) ? liveNames.get(getRouteKey(book, link)) : undefined)
                         ?? String(link))
                 : [];
-            rules.set(getRouteKey(book, name), { book, name, condition: entry.condition.trim(), linked });
+            const rule = { book, name, condition, linked };
+            if (entry.enabled !== true) rule.enabled = false;
+            rules.set(getRouteKey(book, name), rule);
             count++;
         }
     }
@@ -67,21 +70,59 @@ export function importRuleRouterConfig(data, current) {
     return readRuleRouterSettings(data, current, []);
 }
 
-export function resolveRoutingConfig(current, legacy, liveEntries = [], { includeLegacyKey = false } = {}) {
-    const inherited = readRuleRouterSettings({ global: legacy, filters: legacy?.filters }, DEFAULT_ROUTING, liveEntries).settings;
-    const hasLegacyConfig = Boolean(inherited.rules.length || inherited.endpoint || inherited.model);
+export function upgradeRoutingConfig(current = {}) {
+    if (current.version === 2) return current;
     const hasLocalConfig = Object.entries(DEFAULT_ROUTING).some(([key, value]) => key === 'rules'
         ? current?.rules?.length > 0
         : current?.[key] !== undefined && current[key] !== value);
 
-    if (!hasLegacyConfig || current?.source === 'local' || (current?.source !== 'legacy' && hasLocalConfig)) {
-        return { settings: { ...DEFAULT_ROUTING, ...current }, source: 'local', hasLegacyConfig };
+    if (current.source !== 'legacy' && (current.source === 'local' || hasLocalConfig)) {
+        const values = Object.fromEntries(Object.keys(DEFAULT_ROUTING)
+            .filter(key => current[key] !== undefined).map(key => [key, current[key]]));
+        return { ...DEFAULT_ROUTING, ...values, version: 2 };
+    }
+    return typeof current.legacyEnabled === 'boolean'
+        ? { version: 2, enabled: current.legacyEnabled }
+        : { version: 2 };
+}
+
+function sameOrigin(left, right) {
+    try {
+        return new URL(left).origin === new URL(right).origin;
+    } catch {
+        return false;
+    }
+}
+
+export function resolveRoutingConfig(current, legacy, liveEntries = [], { includeLegacyKey = false } = {}) {
+    const local = upgradeRoutingConfig(current);
+    const inherited = readRuleRouterSettings({ global: legacy, filters: legacy?.filters }, DEFAULT_ROUTING, liveEntries, true).settings;
+    const hasLegacyConfig = Boolean(inherited.rules.length || inherited.endpoint || inherited.model);
+    const values = Object.fromEntries(Object.keys(DEFAULT_ROUTING)
+        .filter(key => local[key] !== undefined).map(key => [key, local[key]]));
+    const settings = { ...inherited, enabled: hasLegacyConfig && legacy?.enabled !== false, ...values };
+
+    if (local.ruleEdits?.length) {
+        const rules = new Map(settings.rules.map(rule => [getRouteKey(rule.book, rule.name), rule]));
+        for (const edit of local.ruleEdits) {
+            const key = getRouteKey(edit.book, edit.name);
+            if (edit.removed) rules.delete(key);
+            else rules.set(key, edit);
+        }
+        settings.rules = [...rules.values()];
     }
 
-    inherited.enabled = typeof current?.legacyEnabled === 'boolean' ? current.legacyEnabled : legacy.enabled !== false;
-    // Keep the original credential in the old extension's settings and read it only for a live request.
-    if (includeLegacyKey && typeof legacy.api?.key === 'string') inherited.apiKey = legacy.api.key;
-    return { settings: inherited, source: 'legacy', hasLegacyConfig };
+    const inheritedKey = sameOrigin(settings.endpoint, inherited.endpoint) ? legacy?.api?.key : '';
+    const apiKey = typeof local.apiKey === 'string' ? local.apiKey : String(inheritedKey ?? '');
+    settings.hasApiKey = Boolean(apiKey.trim());
+    settings.apiKey = includeLegacyKey ? apiKey : '';
+    return { settings };
+}
+
+export function saveRoutingRuleEdit(current, { book, name, condition, enabled, linked }, removed = false) {
+    const key = getRouteKey(book, name);
+    const edit = removed ? { book, name, removed: true } : { book, name, condition, enabled, linked: [...(linked || [])] };
+    current.ruleEdits = [...(current.ruleEdits || []).filter(rule => getRouteKey(rule.book, rule.name) !== key), edit];
 }
 
 export function fetchModelForHost(url, init) {

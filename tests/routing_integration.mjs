@@ -8,7 +8,7 @@ import { importRuleRouterConfig } from '../engine/routing_config.js';
 import { clearSwipeCache, runSemanticWorldbookSearch } from '../engine/retrieval_engine.js';
 import { parseWorldbookJson } from '../engine/worldbook_adapter.js';
 
-test('manifest interceptor routes green entries before the host scan and excludes routed entries from semantic injection', async (t) => {
+test('manifest interceptor routes green entries and stages semantic hits at native positions', async (t) => {
     const temp = await realpath(tmpdir());
     const fixture = await mkdtemp(join(temp, 'lorerouter-test-'));
     t.after(async () => {
@@ -34,7 +34,7 @@ test('manifest interceptor routes green entries before the host scan and exclude
     `);
     await writeFile(join(fixture, 'scripts', 'extensions.js'), `
         export const extension_settings = { st_lore_router: {
-            enabled: true, mode: 'local', routing: {
+            enabled: true, mode: 'local', booksInitialized: true, enabledBookIds: ['st:Town', 'st:Harbor'], routing: {
                 enabled: true, endpoint: 'https://model.example/v1', model: 'flash', apiKey: 'fixture', timeoutMs: 1000,
                 rules: [
                     { book: 'Town', name: 'Archive', condition: 'Player seeks old records', linked: ['Map'] },
@@ -42,19 +42,24 @@ test('manifest interceptor routes green entries before the host scan and exclude
                 ],
             },
         } };
-        export const ctx = { chatId: 'main', chat: [{ is_user: true, mes: 'Find old records near the party lantern.' }], chatMetadata: {} };
+        export const ctx = { chatId: 'main', chat: [{ is_user: true, mes: 'Find old records near the party lantern and dock.' }], chatMetadata: {} };
         export const getContext = () => ctx;
     `);
     await writeFile(join(fixture, 'scripts', 'world-info.js'), `
         import { eventSource, event_types } from '../script.js';
+        export const world_names = ['Town', 'Harbor'];
         export const selected_world_info = ['Town'];
         export const book = { entries: {
             1: { uid: 1, comment: 'Archive', key: ['archive keyword'], content: 'ARCHIVE_NATIVE', constant: false, useProbability: true, probability: 0, position: 4, depth: 3 },
             2: { uid: 2, comment: 'Map', key: ['map keyword'], content: 'MAP_NATIVE', constant: false },
             3: { uid: 3, comment: 'Party', key: ['party'], content: 'PARTY_DENIED', constant: false },
-            4: { uid: 4, comment: 'Lantern', key: ['lantern'], content: 'LANTERN_SEMANTIC', constant: false },
+            4: { uid: 4, comment: 'Lantern', key: ['lantern'], content: 'LANTERN_SEMANTIC', constant: false, position: 4, depth: 6, role: 1 },
         } };
-        export const loadWorldInfo = async () => book;
+        const harbor = { entries: {
+            4: { uid: 4, comment: 'Dock', key: ['dock'], content: 'DOCK_SEMANTIC', constant: false, position: 7, outletName: 'harbor', order: 71 },
+            5: { uid: 5, comment: 'Safflower', key: ['safflower'], content: 'OUT_OF_CONTEXT', constant: false },
+        } };
+        export const loadWorldInfo = async (name) => name === 'Harbor' ? harbor : book;
         export async function getSortedEntries() {
             const globalLore = Object.values(book.entries).map(entry => ({ ...entry, world: 'Town' }));
             await eventSource.emit(event_types.WORLDINFO_ENTRIES_LOADED, { globalLore });
@@ -104,25 +109,25 @@ test('manifest interceptor routes green entries before the host scan and exclude
 
     await interceptor(ctx.chat, 4096, () => {}, 'normal');
     assert.equal(calls, 1);
-    const native = await scan(nativeText);
-    assert.deepEqual(native.map(entry => entry.comment), ['Archive', 'Map', 'Lantern']);
+    const native = await scan('');
+    assert.deepEqual(native.map(entry => entry.comment), ['Archive', 'Map', 'Lantern', 'Dock']);
     assert.equal(native[0].depth, 3);
+    assert.deepEqual([native[2].position, native[2].depth, native[2].role], [4, 6, 1]);
+    assert.deepEqual([native[3].position, native[3].outletName, native[3].order], [7, 'harbor', 71]);
     assert.equal(book.entries[1].constant, false);
     assert.equal(book.entries[1].useProbability, true);
     assert.equal(book.entries[3].disable, undefined);
     assert.deepEqual(JSON.parse(ctx.chatMetadata.variables['路由激活规则']), ['Archive', 'Map']);
-    const semantic = [...prompts.values()].join();
-    assert.match(semantic, /LANTERN_SEMANTIC/);
-    assert.doesNotMatch(semantic, /ARCHIVE_NATIVE|MAP_NATIVE|PARTY_DENIED/);
+    assert.equal(prompts.size, 0, 'Native scan owns the full injection');
 
     await eventSource.emit(event_types.GENERATION_ENDED);
     assert.deepEqual((await scan(nativeText)).map(entry => entry.comment), ['Party', 'Lantern']);
 
     reply = '{"unexpected":true}';
     await interceptor(ctx.chat, 4096, () => {}, 'normal');
-    assert.deepEqual((await scan(nativeText)).map(entry => entry.comment), ['Party', 'Lantern']);
+    assert.deepEqual((await scan('')).map(entry => entry.comment), ['Party', 'Lantern', 'Dock']);
     assert.deepEqual(JSON.parse(ctx.chatMetadata.variables['路由激活规则']), []);
-    assert.match([...prompts.values()].join(), /PARTY_DENIED/);
+    assert.equal(prompts.size, 0);
 
     await eventSource.emit(event_types.CHAT_CHANGED);
     await interceptor(ctx.chat, 4096, () => {}, 'quiet');
@@ -154,9 +159,9 @@ test('manifest interceptor routes green entries before the host scan and exclude
     });
     await interceptor(ctx.chat, 4096, () => {}, 'normal');
     assert.equal(calls, 4);
-    assert.deepEqual((await scan(nativeText)).map(entry => entry.comment), ['Archive', 'Map', 'Party', 'Lantern']);
+    assert.deepEqual((await scan('')).map(entry => entry.comment), ['Archive', 'Map', 'Party', 'Lantern', 'Dock']);
     assert.deepEqual(JSON.parse(ctx.chatMetadata.variables['路由激活规则']), ['Archive', 'Map']);
-    assert.deepEqual(extension_settings.st_lore_router.routing, {});
+    assert.deepEqual(extension_settings.st_lore_router.routing, { version: 2 });
 });
 
 test('a different semantic pool cannot reuse hits from a pool with the same size', async () => {
