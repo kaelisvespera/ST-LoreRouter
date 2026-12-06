@@ -614,7 +614,14 @@ export async function runSemanticWorldbookSearch({
     });
 
     const requestedMode = resolveEffectiveMode(config);
-    const fullCacheKey = `${queryBundle.cacheKey}|${requestedMode}|${config.llmIntentRewrite ? 1 : 0}|${activeEntries.length}|${[...mutedSet].sort().join(',')}`;
+    const fullCacheKey = JSON.stringify([
+        queryBundle.cacheKey,
+        requestedMode,
+        Boolean(config.llmIntentRewrite),
+        activeEntries.map(({ id }) => id),
+        pinned.map(({ id }) => id),
+        [...mutedSet].sort(),
+    ]);
 
     // 0ms Swipe Cache check
     if (!config.bypassCache && swipeCache.has(fullCacheKey)) {

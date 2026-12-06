@@ -1,5 +1,5 @@
 /* ==========================================================================
-   LoreSense (st-loresense) — Scoped Stylesheet
+   LoreRouter — Scoped Stylesheet
    Strict .loresense- prefix isolation; SillyTavern theme variable adaptive.
    ========================================================================== */
 
@@ -558,6 +558,56 @@
 .loresense-field label {
     font-size: 11.5px;
     color: var(--ls-text-muted);
+}
+
+.loresense-routing-enable {
+    align-self: flex-start;
+}
+
+.loresense-routing-editor,
+.loresense-routing-rules,
+.loresense-routing-result {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.loresense-routing-editor,
+.loresense-routing-result {
+    border-top: 1px solid var(--ls-border);
+    padding-top: 10px;
+}
+
+.loresense-routing-rule {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 10px;
+    border: 1px solid var(--ls-border);
+    border-radius: var(--ls-radius-sm);
+}
+
+.loresense-routing-rule-text {
+    flex: 1 1 12rem;
+    min-width: 0;
+}
+
+.loresense-routing-editor .loresense-btn {
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+
+.loresense-routing-editor .loresense-btn[hidden] {
+    display: none;
+}
+
+.loresense-release-notes {
+    margin: 0;
+    padding-inline-start: 1.25em;
 }
 
 /* Status Capsule & Hit Review Drawer */

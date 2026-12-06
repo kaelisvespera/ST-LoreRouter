@@ -1,14 +1,14 @@
 {
-  "name": "st-loresense",
+    "name": "st-lore-router",
   "version": "0.1.0",
-  "description": "Zero-vector, context-aware semantic worldbook trigger for SillyTavern (sibling project to LoreCodex)",
+    "description": "Semantic worldbooks and rule routing for TauriTavern and SillyTavern",
   "type": "module",
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/lena13144/st-loresense.git"
+        "url": "https://github.com/kaelisvespera/ST-LoreRouter.git"
   },
   "scripts": {
-    "test": "node tests/run_tests.mjs"
+        "test": "node tests/run_tests.mjs && node --test tests/rule_router.mjs tests/routing_integration.mjs"
   }
 }

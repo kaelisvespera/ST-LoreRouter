@@ -1,0 +1,171 @@
+import assert from 'node:assert/strict';
+import { cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { test } from 'node:test';
+import { importRuleRouterConfig } from '../engine/routing_config.js';
+import { clearSwipeCache, runSemanticWorldbookSearch } from '../engine/retrieval_engine.js';
+import { parseWorldbookJson } from '../engine/worldbook_adapter.js';
+
+test('manifest interceptor routes green entries before the host scan and excludes routed entries from semantic injection', async (t) => {
+    const temp = await realpath(tmpdir());
+    const fixture = await mkdtemp(join(temp, 'lorerouter-test-'));
+    t.after(async () => {
+        const path = await realpath(fixture);
+        assert.equal(dirname(path), temp);
+        await rm(path, { recursive: true, force: true });
+    });
+
+    const extension = join(fixture, 'scripts', 'extensions', 'third-party', 'ST-LoreRouter');
+    await mkdir(extension, { recursive: true });
+    for (const item of ['index.js', 'engine', 'ui']) await cp(new URL(`../${item}`, import.meta.url), join(extension, item), { recursive: true });
+
+    await writeFile(join(fixture, 'package.json'), '{"type":"module"}');
+    await writeFile(join(fixture, 'script.js'), `
+        const listeners = new Map();
+        export const event_types = Object.fromEntries(['WORLDINFO_ENTRIES_LOADED','GENERATION_ENDED','GENERATION_STOPPED','CHAT_CHANGED'].map(e => [e,e]));
+        export const eventSource = {
+            on(name, listener) { listeners.set(name, [...(listeners.get(name) || []), listener]); },
+            async emit(name, value) { for (const listener of listeners.get(name) || []) await listener(value); },
+        };
+        export const prompts = new Map();
+        export function setExtensionPrompt(key, text) { prompts.set(key, text); }
+    `);
+    await writeFile(join(fixture, 'scripts', 'extensions.js'), `
+        export const extension_settings = { st_lore_router: {
+            enabled: true, mode: 'local', routing: {
+                enabled: true, endpoint: 'https://model.example/v1', model: 'flash', apiKey: 'fixture', timeoutMs: 1000,
+                rules: [
+                    { book: 'Town', name: 'Archive', condition: 'Player seeks old records', linked: ['Map'] },
+                    { book: 'Town', name: 'Party', condition: 'Player wants to party', linked: [] },
+                ],
+            },
+        } };
+        export const ctx = { chatId: 'main', chat: [{ is_user: true, mes: 'Find old records near the party lantern.' }], chatMetadata: {} };
+        export const getContext = () => ctx;
+    `);
+    await writeFile(join(fixture, 'scripts', 'world-info.js'), `
+        import { eventSource, event_types } from '../script.js';
+        export const selected_world_info = ['Town'];
+        export const book = { entries: {
+            1: { uid: 1, comment: 'Archive', key: ['archive keyword'], content: 'ARCHIVE_NATIVE', constant: false, useProbability: true, probability: 0, position: 4, depth: 3 },
+            2: { uid: 2, comment: 'Map', key: ['map keyword'], content: 'MAP_NATIVE', constant: false },
+            3: { uid: 3, comment: 'Party', key: ['party'], content: 'PARTY_DENIED', constant: false },
+            4: { uid: 4, comment: 'Lantern', key: ['lantern'], content: 'LANTERN_SEMANTIC', constant: false },
+        } };
+        export const loadWorldInfo = async () => book;
+        export async function getSortedEntries() {
+            const globalLore = Object.values(book.entries).map(entry => ({ ...entry, world: 'Town' }));
+            await eventSource.emit(event_types.WORLDINFO_ENTRIES_LOADED, { globalLore });
+            return structuredClone(globalLore);
+        }
+        export async function scan(text) {
+            return (await getSortedEntries()).filter(e => !e.disable &&
+                (e.constant || e.key.some(key => text.includes(key))) && (!e.useProbability || e.probability > 0));
+        }
+    `);
+
+    const originalFetch = globalThis.fetch;
+    const originalTauri = globalThis.__TAURITAVERN__;
+    const originalInterceptor = globalThis.loreRouterGenerateInterceptor;
+    t.after(() => {
+        globalThis.fetch = originalFetch;
+        globalThis.__TAURITAVERN__ = originalTauri;
+        globalThis.loreRouterGenerateInterceptor = originalInterceptor;
+    });
+    globalThis.__TAURITAVERN__ = {};
+    let reply = '{"启用":[1]}';
+    let calls = 0;
+    let requestStarted;
+    let stoppedSignal;
+    globalThis.fetch = async (url, init) => {
+        calls++;
+        assert.equal(url, `/proxy/${encodeURIComponent('https://model.example/v1/chat/completions')}`);
+        assert.equal(init.headers.Authorization, 'Bearer fixture');
+        assert.equal(JSON.parse(init.body).model, 'flash');
+        if (reply === null) {
+            stoppedSignal = init.signal;
+            requestStarted();
+            return new Promise((_, reject) => init.signal.addEventListener('abort', () => reject(init.signal.reason), { once: true }));
+        }
+        return { ok: true, json: async () => ({ choices: [{ message: { content: reply } }] }) };
+    };
+
+    const manifest = JSON.parse(await readFile(new URL('../manifest.json', import.meta.url), 'utf8'));
+    await import(pathToFileURL(join(extension, manifest.js)));
+    const interceptor = globalThis[manifest.generate_interceptor];
+    const { ctx } = await import(pathToFileURL(join(fixture, 'scripts', 'extensions.js')));
+    const { prompts, eventSource, event_types } = await import(pathToFileURL(join(fixture, 'script.js')));
+    const { scan, book } = await import(pathToFileURL(join(fixture, 'scripts', 'world-info.js')));
+    const nativeText = ctx.chat[0].mes;
+
+    await interceptor(ctx.chat, 4096, () => {}, 'normal');
+    assert.equal(calls, 1);
+    const native = await scan(nativeText);
+    assert.deepEqual(native.map(entry => entry.comment), ['Archive', 'Map', 'Lantern']);
+    assert.equal(native[0].depth, 3);
+    assert.equal(book.entries[1].constant, false);
+    assert.equal(book.entries[1].useProbability, true);
+    assert.equal(book.entries[3].disable, undefined);
+    assert.deepEqual(JSON.parse(ctx.chatMetadata.variables['路由激活规则']), ['Archive', 'Map']);
+    const semantic = [...prompts.values()].join();
+    assert.match(semantic, /LANTERN_SEMANTIC/);
+    assert.doesNotMatch(semantic, /ARCHIVE_NATIVE|MAP_NATIVE|PARTY_DENIED/);
+
+    await eventSource.emit(event_types.GENERATION_ENDED);
+    assert.deepEqual((await scan(nativeText)).map(entry => entry.comment), ['Party', 'Lantern']);
+
+    reply = '{"unexpected":true}';
+    await interceptor(ctx.chat, 4096, () => {}, 'normal');
+    assert.deepEqual((await scan(nativeText)).map(entry => entry.comment), ['Party', 'Lantern']);
+    assert.deepEqual(JSON.parse(ctx.chatMetadata.variables['路由激活规则']), []);
+    assert.match([...prompts.values()].join(), /PARTY_DENIED/);
+
+    await eventSource.emit(event_types.CHAT_CHANGED);
+    await interceptor(ctx.chat, 4096, () => {}, 'quiet');
+    assert.equal(calls, 2);
+    assert.equal([...prompts.values()].join(), '');
+
+    reply = null;
+    let hostAborted = false;
+    const started = new Promise(resolve => { requestStarted = resolve; });
+    const running = interceptor(ctx.chat, 4096, value => { hostAborted = value; }, 'swipe');
+    await started;
+    await interceptor(ctx.chat, 4096, () => {}, 'quiet');
+    await eventSource.emit(event_types.GENERATION_ENDED);
+    assert.equal(stoppedSignal.aborted, false);
+    await eventSource.emit(event_types.GENERATION_STOPPED);
+    await running;
+    assert.equal(stoppedSignal.aborted, true);
+    assert.equal(hostAborted, true);
+    assert.deepEqual((await scan(nativeText)).map(entry => entry.comment), ['Party', 'Lantern']);
+});
+
+test('a different semantic pool cannot reuse hits from a pool with the same size', async () => {
+    clearSwipeCache();
+    const { entries } = parseWorldbookJson({ entries: [
+        { uid: 1, key: ['observatory'], content: 'Old content' },
+        { uid: 2, key: ['observatory'], content: 'New content' },
+    ] }, { bookId: 'fixture' });
+    const opts = { chatMessages: [{ is_user: true, mes: 'observatory' }], config: { mode: 'local' } };
+    await runSemanticWorldbookSearch({ ...opts, entries: [entries[0]] });
+    const result = await runSemanticWorldbookSearch({ ...opts, entries: [entries[1]] });
+    assert.equal(result.reused, false);
+    assert.deepEqual(result.selected.map(entry => entry.id), ['fixture:2']);
+});
+
+test('legacy rule import resolves old UID names and keeps the local API key', () => {
+    const result = importRuleRouterConfig({
+        __crr_export: true,
+        global: { api: { url: 'https://model.example/v1', model: 'flash', key: 'ignored' }, historyCount: 0 },
+        filters: { Town: {
+            1: { enabled: true, condition: 'Read', comment: 'Archive', linked: [2] },
+            2: { enabled: false, comment: 'Map' },
+        } },
+    }, { rules: [], apiKey: 'preserved' });
+    assert.equal(result.count, 1);
+    assert.equal(result.settings.apiKey, 'preserved');
+    assert.equal(result.settings.historyCount, 0);
+    assert.deepEqual(result.settings.rules, [{ book: 'Town', name: 'Archive', condition: 'Read', linked: ['Map'] }]);
+});

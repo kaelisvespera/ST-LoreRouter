@@ -1,5 +1,5 @@
 /**
- * LoreSense - Pure Native DOM UI Controller
+ * LoreRouter - Native DOM UI Controller
  * Works identically inside SillyTavern and standalone ui/preview.html.
  */
 
@@ -158,7 +158,7 @@ export function mountStatusCapsule(hostEl, controller) {
     const root = el('div', { className: 'loresense-capsule-root' });
     const wrap = el('div', { className: 'loresense-capsule-wrap' });
     const dot = el('span', { className: 'loresense-dot', dataset: { state: 'idle' } });
-    const label = el('span', { className: 'loresense-capsule-text', text: 'LoreSense · 就绪，发送对话后显示命中状态' });
+    const label = el('span', { className: 'loresense-capsule-text', text: 'LoreRouter · 就绪，发送对话后显示命中状态' });
     const caret = el('span', { className: 'loresense-capsule-caret', text: '▾' });
     const drawer = el('div', { className: 'loresense-drawer', hidden: true });
 
@@ -198,7 +198,7 @@ export function mountStatusCapsule(hostEl, controller) {
         dot.dataset.state = state;
 
         if (state === 'paused') {
-            label.textContent = 'LoreSense · 已暂停';
+            label.textContent = 'LoreRouter · 已暂停';
             drawer.replaceChildren(el('div', { className: 'loresense-drawer-empty', text: '插件已暂停，开启后自动感知语义。' }));
             return;
         }
@@ -207,7 +207,7 @@ export function mountStatusCapsule(hostEl, controller) {
             searchingStart = Date.now();
             const tick = () => {
                 const sec = ((Date.now() - searchingStart) / 1000).toFixed(1);
-                label.textContent = `LoreSense 语义感知中… ${sec}s`;
+                label.textContent = `LoreRouter 语义感知中… ${sec}s`;
             };
             tick();
             searchingTimer = setInterval(tick, 100);
@@ -215,7 +215,7 @@ export function mountStatusCapsule(hostEl, controller) {
         }
 
         if (state === 'error') {
-            label.textContent = `LoreSense · ${snapshot.error || '检索异常，已降级'}`;
+            label.textContent = `LoreRouter · ${snapshot.error || '检索异常，已降级'}`;
             return;
         }
 
@@ -227,8 +227,8 @@ export function mountStatusCapsule(hostEl, controller) {
         const intentTag = snapshot.intentRewrite?.used ? ' · 意图拆解' : '';
 
         label.textContent = hits.length > 0
-            ? `LoreSense · 命中 ${hits.length} 条 (${fmtSec(snapshot.tookMs)} · ${engineName}${intentTag}${reusedTag})`
-            : `LoreSense · 本轮未触发新条目 (${fmtSec(snapshot.tookMs)} · ${engineName})`;
+            ? `LoreRouter · 命中 ${hits.length} 条 (${fmtSec(snapshot.tookMs)} · ${engineName}${intentTag}${reusedTag})`
+            : `LoreRouter · 本轮未触发新条目 (${fmtSec(snapshot.tookMs)} · ${engineName})`;
 
         const nodes = [];
         if (snapshot.intentRewrite?.used) {
@@ -275,9 +275,274 @@ export function mountStatusCapsule(hostEl, controller) {
     };
 }
 
-/**
- * Mount the full LoreSense settings & live sandbox panel (4 core controls + collapsible Advanced drawer).
- */
+function makeDetails(title, children, attrs = {}) {
+    return el('details', { className: 'loresense-details', ...attrs }, [
+        el('summary', { className: 'loresense-details-summary' }, [
+            title,
+            el('span', { className: 'loresense-details-chevron', text: '▸', 'aria-hidden': 'true' }),
+        ]),
+        el('div', { className: 'loresense-details-body' }, children),
+    ]);
+}
+
+function mountRoutingSection(controller, showToast) {
+    const button = (text, onClick, style = '') => el('button', {
+        type: 'button', className: `loresense-btn ${style}`, text, onClick,
+    });
+    const field = (text, control) => el('label', { className: 'loresense-field' }, [
+        el('span', { className: 'loresense-hint', text }), control,
+    ]);
+    let settings = {};
+    let nativeEntries = [];
+    let entriesLoaded = false;
+    let editing = null;
+    let linkedNames = [];
+
+    const enabled = el('input', {
+        type: 'checkbox', onChange: () => updateSettings({ enabled: enabled.checked }),
+    });
+    const input = (key, type, attrs = {}) => el('input', {
+        type, className: 'loresense-input', ...attrs,
+        onChange: (event) => {
+            const value = event.target.value.trim();
+            if (type === 'number' && value !== '' && !event.target.validity.valid) return;
+            updateSettings({ [key]: type === 'number' ? Number(value || attrs.placeholder) : value });
+        },
+    });
+    const endpoint = input('endpoint', 'url', { placeholder: 'https://api.example.com/v1', spellcheck: false });
+    const model = input('model', 'text', { placeholder: '模型 ID', spellcheck: false });
+    const apiKey = input('apiKey', 'password', { placeholder: 'API Key', autocomplete: 'new-password' });
+    const history = input('historyCount', 'number', { min: 0, placeholder: '4' });
+    const timeout = input('timeoutMs', 'number', { min: 1, placeholder: '30000' });
+    const prompt = el('textarea', {
+        rows: 2, className: 'loresense-input', placeholder: '留空使用默认提示词',
+        onChange: () => updateSettings({ prompt: prompt.value.trim() }),
+    });
+
+    const ruleList = el('div', { className: 'loresense-routing-rules' });
+    const book = el('select', {
+        className: 'loresense-input',
+        onChange: () => { linkedNames = []; renderPicker(book.value, ''); },
+    });
+    const entry = el('select', {
+        className: 'loresense-input',
+        onChange: () => {
+            linkedNames = linkedNames.filter((name) => name !== entry.value);
+            renderPicker(book.value, entry.value);
+        },
+    });
+    const entryHint = el('div', { className: 'loresense-hint' });
+    const condition = el('textarea', {
+        rows: 2, className: 'loresense-input', placeholder: '例如：角色正在询问这座城市的法律',
+    });
+    const linkedPicker = el('select', {
+        className: 'loresense-input',
+        onChange: () => {
+            if (linkedPicker.value) linkedNames.push(linkedPicker.value);
+            renderLinks();
+        },
+    });
+    const linkedList = el('div', { className: 'loresense-btn-row' });
+    const feedback = el('div', { className: 'loresense-hint', role: 'status' });
+
+    const saveButton = button('添加规则', async () => {
+        const text = condition.value.trim();
+        if (!text) {
+            feedback.textContent = '请填写条目的放行条件。';
+            condition.focus();
+            return;
+        }
+        const rule = { book: book.value, name: entry.value, condition: text, linked: [...linkedNames] };
+        const rules = settings.rules || [];
+        const next = editing
+            ? rules.map((item) => item.book === editing.book && item.name === editing.name ? rule : item)
+            : [...rules, rule];
+        if (await updateSettings({ rules: next })) openRule(null, rule.book);
+    }, 'loresense-btn-primary');
+    const cancelButton = button('取消编辑', () => openRule(null, book.value));
+    cancelButton.hidden = true;
+    const refreshButton = button('刷新条目', async () => {
+        refreshButton.disabled = true;
+        feedback.textContent = '正在读取已加载的世界书…';
+        try {
+            const list = await controller.onLoadRoutingEntries?.();
+            nativeEntries = (list || []).filter((item) => item.book && item.name);
+            entriesLoaded = true;
+            renderPicker(book.value, entry.value);
+            feedback.textContent = nativeEntries.length ? '' : '请先在酒馆启用一本原生世界书，再刷新条目。';
+        } catch (error) {
+            feedback.textContent = `读取条目失败。${error.message}`;
+        } finally {
+            refreshButton.disabled = false;
+        }
+    });
+
+    const routeImport = el('input', {
+        type: 'file', accept: '.json,application/json', hidden: true,
+        onChange: async () => {
+            const file = routeImport.files?.[0];
+            routeImport.value = '';
+            if (!file) return;
+            try {
+                const data = JSON.parse((await file.text()).replace(/^\uFEFF/, ''));
+                const result = await controller.onImportRouterConfig?.(data);
+                openRule(null, book.value);
+                showToast(result?.count == null ? '已导入规则路由配置' : `已导入 ${result.count} 条路由规则`);
+            } catch (error) {
+                feedback.textContent = `导入规则路由配置失败。${error.message}`;
+            }
+        },
+    });
+
+    const routeResult = el('div', { className: 'loresense-routing-result', role: 'status' });
+    const title = el('span', { text: '规则路由' });
+    const details = makeDetails(title, [
+        el('label', { className: 'loresense-switch-wrap loresense-routing-enable' }, [
+            el('span', { className: 'loresense-switch' }, [enabled, el('span', { className: 'loresense-switch-track' })]),
+            el('span', { className: 'loresense-switch-label', text: '启用规则路由' }),
+        ]),
+        el('div', { className: 'loresense-hint', text: '放行的绿灯条目跳过关键词和自身概率，按原位置进入酒馆扫描。' }),
+        field('OpenAI 兼容接口（Base URL 或 /chat/completions）', endpoint),
+        el('div', { className: 'loresense-grid-2' }, [field('模型', model), field('API Key', apiKey)]),
+        makeDetails('高级路由设置', [
+            field('路由系统提示词（可选）', prompt),
+            el('div', { className: 'loresense-grid-2' }, [field('最近助手消息数', history), field('请求超时（毫秒）', timeout)]),
+        ]),
+        routeResult,
+        el('div', { className: 'loresense-btn-row' }, [
+            refreshButton, button('导入旧版规则路由配置', () => routeImport.click()), routeImport,
+        ]),
+        ruleList,
+        el('div', { className: 'loresense-routing-editor' }, [
+            el('div', { className: 'loresense-grid-2' }, [field('原生世界书', book), field('条目', entry)]),
+            entryHint,
+            field('放行条件', condition),
+            field('关联条目（同一本世界书）', linkedPicker), linkedList,
+            el('div', { className: 'loresense-btn-row' }, [saveButton, cancelButton]),
+        ]),
+        feedback,
+    ], { onToggle: () => { if (details.open && !entriesLoaded && !refreshButton.disabled) refreshButton.click(); } });
+
+    function fillSelect(select, items, blank, selected) {
+        select.replaceChildren(el('option', { value: '', text: blank }), ...items.map((item) => el('option', item)));
+        select.value = items.some((item) => item.value === selected) ? selected : '';
+    }
+
+    function renderLinks() {
+        const options = [...new Set(nativeEntries.filter((item) => item.book === book.value).map((item) => item.name))]
+            .filter((name) => name !== entry.value && !linkedNames.includes(name));
+        fillSelect(linkedPicker, options.map((name) => ({ value: name, text: name })), '添加关联条目', '');
+        linkedPicker.disabled = !entry.value || options.length === 0;
+        linkedList.replaceChildren(...linkedNames.map((name) => {
+            const chip = button(`${name} ×`, () => {
+                linkedNames = linkedNames.filter((item) => item !== name);
+                renderLinks();
+            }, 'loresense-btn-xs');
+            chip.setAttribute('aria-label', `移除关联条目 ${name}`);
+            return chip;
+        }));
+    }
+
+    function renderPicker(bookName, entryName) {
+        const books = [...new Set(nativeEntries.map((item) => item.book))];
+        if (editing && !books.includes(editing.book)) books.push(editing.book);
+        fillSelect(book, books.map((name) => ({ value: name, text: name })), '选择世界书', bookName);
+        book.disabled = Boolean(editing) || books.length === 0;
+        const entries = new Map();
+        for (const item of nativeEntries) {
+            if (item.book !== book.value) continue;
+            if (!editing && settings.rules?.some((rule) => rule.book === item.book && rule.name === item.name)) continue;
+            entries.set(item.name, item);
+        }
+        const options = [...entries.values()].map((item) => ({
+            value: item.name, text: `${item.name}${item.disabled ? '（已停用）' : item.constant ? '（蓝灯）' : ''}`,
+        }));
+        if (editing && !entries.has(editing.name)) options.push({ value: editing.name, text: `${editing.name}（当前未加载）` });
+        fillSelect(entry, options, '选择条目', entryName);
+        entry.disabled = Boolean(editing) || options.length === 0;
+        saveButton.disabled = !entry.value;
+        const item = entries.get(entry.value);
+        entryHint.textContent = item?.disabled
+            ? '此条目在世界书中已停用。启用后才能由规则路由激活。'
+            : item?.keys?.length ? `原关键词：${item.keys.join('、')}` : '';
+        renderLinks();
+    }
+
+    function openRule(rule, bookName = '') {
+        editing = rule;
+        linkedNames = [...(rule?.linked || [])];
+        condition.value = rule?.condition || '';
+        cancelButton.hidden = !rule;
+        saveButton.textContent = rule ? '保存规则' : '添加规则';
+        feedback.textContent = '';
+        renderPicker(rule?.book || bookName, rule?.name || '');
+    }
+
+    async function updateSettings(patch) {
+        try {
+            await controller.onUpdateRouting?.(patch);
+            sync({ ...settings, ...patch });
+            return true;
+        } catch (error) {
+            feedback.textContent = `保存路由设置失败。${error.message}`;
+            return false;
+        }
+    }
+
+    function renderRules() {
+        const rules = settings.rules || [];
+        ruleList.replaceChildren(...rules.map((rule) => el('div', { className: 'loresense-routing-rule' }, [
+            el('div', { className: 'loresense-routing-rule-text' }, [
+                el('strong', { text: rule.name }),
+                el('div', { className: 'loresense-hint', text: rule.book }),
+                el('div', { text: rule.condition }),
+                rule.linked?.length ? el('div', { className: 'loresense-hint', text: `关联：${rule.linked.join('、')}` }) : null,
+            ]),
+            el('div', { className: 'loresense-btn-row' }, [
+                button('编辑', () => { openRule(rule); condition.focus(); }, 'loresense-btn-xs'),
+                button('移除', async () => {
+                    const matches = (item) => item.book === rule.book && item.name === rule.name;
+                    if (await updateSettings({ rules: rules.filter((item) => !matches(item)) }) && editing && matches(editing)) openRule(null, rule.book);
+                }, 'loresense-btn-xs loresense-btn-danger'),
+            ]),
+        ])));
+        if (!rules.length) ruleList.append(el('div', { className: 'loresense-hint', text: '选择一条原生世界书条目，为它添加放行条件。' }));
+    }
+
+    function sync(config) {
+        settings = config || {};
+        enabled.checked = Boolean(settings.enabled);
+        for (const [control, key] of [[endpoint, 'endpoint'], [model, 'model'], [apiKey, 'apiKey'], [history, 'historyCount'], [timeout, 'timeoutMs'], [prompt, 'prompt']]) {
+            if (document.activeElement !== control) control.value = settings[key] ?? '';
+        }
+        title.textContent = `规则路由 · ${settings.enabled ? `${settings.rules?.length ?? 0} 条规则` : '已关闭'}`;
+        renderRules();
+        renderPicker(book.value, entry.value);
+    }
+
+    function syncRoutingResult(result) {
+        const heading = el('strong', { text: '本轮路由结果' });
+        if (!result || result.error || ![result.allowed, result.kept, result.linked, result.hidden].some(Array.isArray)) {
+            routeResult.replaceChildren(heading, el('div', {
+                className: result?.error ? 'loresense-toast' : 'loresense-hint',
+                dataset: result?.error ? { tone: 'error' } : {},
+                text: result?.error ? `路由失败。${result.error.message || result.error}` : result?.reason || '发送对话后显示结果。',
+            }), ...(result?.error && result.reason ? [el('div', { className: 'loresense-hint', text: result.reason })] : []));
+            return;
+        }
+        const groups = [['放行', result.allowed || result.kept], ['关联', result.linked], ['隐藏', result.hidden]];
+        routeResult.replaceChildren(heading, ...groups.map(([label, items]) => {
+            const names = (items || []).map((item) => typeof item === 'string' ? item : item.book ? `${item.book} / ${item.name}` : item.name);
+            return el('div', { className: 'loresense-hint', text: `${label} ${names.length} 条${names.length ? `：${names.join('、')}` : ''}` });
+        }));
+    }
+
+    sync();
+    syncRoutingResult(null);
+    return { details, sync, syncRoutingResult };
+}
+
+/** Mount the full LoreRouter settings and sandbox panel. */
 export function mountLoreSensePanel(container, controller) {
     const root = el('div', { className: 'loresense-root' });
     const panel = el('div', { className: 'loresense-panel' });
@@ -300,11 +565,11 @@ export function mountLoreSensePanel(container, controller) {
     const headerCard = el('div', { className: 'loresense-card' }, [
         el('div', { className: 'loresense-header' }, [
             el('div', { className: 'loresense-brand' }, [
-                el('span', { className: 'loresense-brand-title', text: 'LoreSense 语义世界书' }),
+                el('span', { className: 'loresense-brand-title', text: 'LoreRouter 语义世界书' }),
                 engineBadge,
             ]),
             el('label', { className: 'loresense-switch-wrap' }, [
-                el('span', { className: 'loresense-switch-label', text: '启用' }),
+                el('span', { className: 'loresense-switch-label', text: '启用语义检索' }),
                 el('span', { className: 'loresense-switch' }, [
                     enabledInput,
                     el('span', { className: 'loresense-switch-track' }),
@@ -361,7 +626,7 @@ export function mountLoreSensePanel(container, controller) {
     const booksCard = el('div', { className: 'loresense-card' }, [
         el('div', { className: 'loresense-section-head' }, [
             el('span', { className: 'loresense-section-title', text: '托管的世界书' }),
-            el('span', { className: 'loresense-hint', text: '蓝灯常驻透传，绿灯全量语义接管' }),
+            el('span', { className: 'loresense-hint', text: '勾选要做语义检索的世界书' }),
         ]),
         bookListEl,
         dropzone,
@@ -413,7 +678,7 @@ export function mountLoreSensePanel(container, controller) {
     const budgetCard = el('div', { className: 'loresense-card' }, [
         el('div', { className: 'loresense-section-head' }, [
             el('span', { className: 'loresense-section-title', text: '安全字数天花板' }),
-            el('span', { className: 'loresense-hint', text: '过线即整条原文放行，绝不截断单条' }),
+            el('span', { className: 'loresense-hint', text: '按整条计入，超出预算的条目跳过' }),
         ]),
         capPills,
     ]);
@@ -608,11 +873,20 @@ export function mountLoreSensePanel(container, controller) {
     enabledInput.addEventListener('change', () => controller.onUpdateConfig?.({ enabled: enabledInput.checked }));
     intentRewriteInput.addEventListener('change', () => controller.onUpdateConfig?.({ llmIntentRewrite: intentRewriteInput.checked }));
 
-    panel.append(headerCard, toastBox, booksCard, modeCard, budgetCard, sandboxCard, advancedDetails);
+    const routingSection = mountRoutingSection(controller, showToast);
+    const versionNotes = makeDetails(el('span', { text: '版本更新说明' }), [
+        el('strong', { text: 'v0.1.0' }),
+        el('ul', { className: 'loresense-release-notes' }, [
+            el('li', { text: '在同一扩展内使用语义世界书与规则路由，可导入旧版规则路由配置。' }),
+            el('li', { text: '放行的绿灯条目跳过关键词匹配，路由和语义检索共同避免重复注入。' }),
+        ]),
+    ]);
+    panel.append(headerCard, toastBox, booksCard, routingSection.details, modeCard, budgetCard, sandboxCard, advancedDetails, versionNotes);
 
     function sync(state = {}) {
         const cfg = state.config || {};
         lastConfig = cfg;
+        routingSection.sync(cfg.routing);
         enabledInput.checked = Boolean(cfg.enabled);
         intentRewriteInput.checked = Boolean(cfg.llmIntentRewrite);
 
@@ -683,5 +957,5 @@ export function mountLoreSensePanel(container, controller) {
         }
     }
 
-    return { root, sync, showToast };
+    return { root, sync, showToast, syncRoutingResult: routingSection.syncRoutingResult };
 }

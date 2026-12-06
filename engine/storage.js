@@ -3,7 +3,7 @@
  * Supports browsers (IndexedDB) and Node.js / private browsing (in-memory Map).
  */
 
-const DB_NAME = 'loresense_db_v1';
+const DB_NAME = 'lorerouter_db_v1';
 const DB_VERSION = 1;
 const STORE_BOOKS = 'books';
 const STORE_RUNTIME = 'runtime_state';

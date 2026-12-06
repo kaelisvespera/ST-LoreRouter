@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>LoreSense 语义世界书 · 交互预览与对比演练台</title>
+    <title>LoreRouter · 语义世界书预览</title>
     <link rel="stylesheet" href="../style.css" />
     <style>
         :root {
@@ -145,14 +145,14 @@
         <div class="preview-chat-col">
             <div class="preview-topbar">
                 <div>
-                    <div class="preview-title">SillyTavern 实时触发对比演练台</div>
+                    <div class="preview-title">雾港编年史 · 语义检索演示</div>
                     <div class="preview-sub">内置 12 条「雾港编年史」演示世界书 · 模拟 Hybrid（全量 Rerank + 防出戏 Decision）</div>
                 </div>
             </div>
             <div class="scenario-bar" id="scenarioBar"></div>
             <div class="chat-bubble">
                 <div class="chat-speaker">玩家 · 林雾</div>
-                <div id="chatText">请选择上方演示场景，查看 ST 原生关键词 vs LoreSense 语义触发的实时对比。</div>
+                <div id="chatText">选择一个场景，查看原生关键词和语义检索各自找到的世界书条目。</div>
             </div>
             <div id="capsuleMount"></div>
             <div class="compare-grid">
@@ -161,7 +161,7 @@
                     <div id="nativeResult" class="preview-sub">--</div>
                 </div>
                 <div class="compare-box good">
-                    <h4>LoreSense 全量语义 + 防出戏门控</h4>
+                    <h4>LoreRouter 语义检索</h4>
                     <div id="senseResult" class="preview-sub">--</div>
                 </div>
             </div>
@@ -265,6 +265,13 @@
 
         const panel = mountLoreSensePanel(document.getElementById('panelMount'), {
             onUpdateConfig(patch) { Object.assign(state.config, patch); clearSwipeCache(); syncAll(); },
+            onUpdateRouting(patch) { state.config.routing = { ...state.config.routing, ...patch }; syncAll(); },
+            async onLoadRoutingEntries() {
+                return demoBook.entries.map((entry) => ({
+                    book: demoBook.bookName, name: entry.title, uid: entry.uid, keys: entry.keys,
+                    constant: entry.constant, disabled: entry.disabled,
+                }));
+            },
             onToggleBook(id, checked) {
                 const s = new Set(state.config.enabledBookIds);
                 checked ? s.add(id) : s.delete(id);
