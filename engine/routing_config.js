@@ -11,24 +11,37 @@ export const DEFAULT_ROUTING = {
     rules: [],
 };
 
-export function importRuleRouterConfig(data, current) {
-    if (data?.__crr_export !== true || (data.filters == null && data.global == null)) {
-        throw new Error('请选择从规则路由导出的 JSON 配置。');
+const UID_KEY = /^\d+$/;
+
+function readRuleRouterSettings(data, current, liveEntries) {
+    const liveNames = new Map();
+    for (const entry of liveEntries) {
+        const book = entry?.world ?? entry?.book;
+        const name = entry?.comment ?? entry?.name;
+        if (typeof book === 'string' && entry.uid != null && typeof name === 'string' && name.trim()) {
+            liveNames.set(getRouteKey(book, entry.uid), name);
+        }
     }
 
-    const rules = new Map(current.rules.map(rule => [getRouteKey(rule.book, rule.name), rule]));
+    const rules = new Map((current.rules ?? []).map(rule => [getRouteKey(rule.book, rule.name), rule]));
     let count = 0;
     for (const [book, entries] of Object.entries(data.filters ?? {})) {
-        const names = new Map(Object.entries(entries ?? {}).map(([key, entry]) => [
-            key,
-            /^\d+$/.test(key) && typeof entry?.comment === 'string' && entry.comment.trim() ? entry.comment : key,
-        ]));
-        for (const [key, entry] of Object.entries(entries ?? {})) {
+        const filters = Object.entries(entries ?? {});
+        const names = new Map();
+        for (const [key, entry] of filters) {
+            if (!UID_KEY.test(key)) continue;
+            const liveName = liveNames.get(getRouteKey(book, key));
+            if (typeof entry?.comment === 'string' && entry.comment.trim()) names.set(key, entry.comment);
+            else if (liveName) names.set(key, liveName);
+        }
+        for (const [key, entry] of filters) {
             if (entry?.enabled !== true || typeof entry.condition !== 'string' || !entry.condition.trim()) continue;
-            const name = names.get(key);
+            const name = names.get(key) ?? key;
             const linked = Array.isArray(entry.linked)
                 ? entry.linked.filter(link => typeof link === 'string' || Number.isInteger(link))
-                    .map(link => names.get(String(link)) ?? String(link))
+                    .map(link => names.get(String(link))
+                        ?? (UID_KEY.test(String(link)) ? liveNames.get(getRouteKey(book, link)) : undefined)
+                        ?? String(link))
                 : [];
             rules.set(getRouteKey(book, name), { book, name, condition: entry.condition.trim(), linked });
             count++;
@@ -45,6 +58,30 @@ export function importRuleRouterConfig(data, current) {
         settings.timeoutMs = global.requestTimeoutSec * 1000;
     }
     return { settings, count };
+}
+
+export function importRuleRouterConfig(data, current) {
+    if (data?.__crr_export !== true || (data.filters == null && data.global == null)) {
+        throw new Error('请选择从规则路由导出的 JSON 配置。');
+    }
+    return readRuleRouterSettings(data, current, []);
+}
+
+export function resolveRoutingConfig(current, legacy, liveEntries = [], { includeLegacyKey = false } = {}) {
+    const inherited = readRuleRouterSettings({ global: legacy, filters: legacy?.filters }, DEFAULT_ROUTING, liveEntries).settings;
+    const hasLegacyConfig = Boolean(inherited.rules.length || inherited.endpoint || inherited.model);
+    const hasLocalConfig = Object.entries(DEFAULT_ROUTING).some(([key, value]) => key === 'rules'
+        ? current?.rules?.length > 0
+        : current?.[key] !== undefined && current[key] !== value);
+
+    if (!hasLegacyConfig || current?.source === 'local' || (current?.source !== 'legacy' && hasLocalConfig)) {
+        return { settings: { ...DEFAULT_ROUTING, ...current }, source: 'local', hasLegacyConfig };
+    }
+
+    inherited.enabled = typeof current?.legacyEnabled === 'boolean' ? current.legacyEnabled : legacy.enabled !== false;
+    // Keep the original credential in the old extension's settings and read it only for a live request.
+    if (includeLegacyKey && typeof legacy.api?.key === 'string') inherited.apiKey = legacy.api.key;
+    return { settings: inherited, source: 'legacy', hasLegacyConfig };
 }
 
 export function fetchModelForHost(url, init) {

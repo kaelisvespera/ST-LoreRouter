@@ -79,11 +79,13 @@ test('manifest interceptor routes green entries before the host scan and exclude
     let calls = 0;
     let requestStarted;
     let stoppedSignal;
+    let expectedKey = 'fixture';
+    let expectedModel = 'flash';
     globalThis.fetch = async (url, init) => {
         calls++;
         assert.equal(url, `/proxy/${encodeURIComponent('https://model.example/v1/chat/completions')}`);
-        assert.equal(init.headers.Authorization, 'Bearer fixture');
-        assert.equal(JSON.parse(init.body).model, 'flash');
+        assert.equal(init.headers.Authorization, `Bearer ${expectedKey}`);
+        assert.equal(JSON.parse(init.body).model, expectedModel);
         if (reply === null) {
             stoppedSignal = init.signal;
             requestStarted();
@@ -95,7 +97,7 @@ test('manifest interceptor routes green entries before the host scan and exclude
     const manifest = JSON.parse(await readFile(new URL('../manifest.json', import.meta.url), 'utf8'));
     await import(pathToFileURL(join(extension, manifest.js)));
     const interceptor = globalThis[manifest.generate_interceptor];
-    const { ctx } = await import(pathToFileURL(join(fixture, 'scripts', 'extensions.js')));
+    const { ctx, extension_settings } = await import(pathToFileURL(join(fixture, 'scripts', 'extensions.js')));
     const { prompts, eventSource, event_types } = await import(pathToFileURL(join(fixture, 'script.js')));
     const { scan, book } = await import(pathToFileURL(join(fixture, 'scripts', 'world-info.js')));
     const nativeText = ctx.chat[0].mes;
@@ -140,6 +142,21 @@ test('manifest interceptor routes green entries before the host scan and exclude
     assert.equal(stoppedSignal.aborted, true);
     assert.equal(hostAborted, true);
     assert.deepEqual((await scan(nativeText)).map(entry => entry.comment), ['Party', 'Lantern']);
+
+    reply = '{"启用":[1]}';
+    expectedKey = 'legacy-fixture';
+    expectedModel = 'legacy-flash';
+    extension_settings.st_lore_router.routing = {};
+    extension_settings.cultivation_rule_router = Object.freeze({
+        enabled: true,
+        api: Object.freeze({ url: 'https://model.example/v1', key: expectedKey, model: expectedModel }),
+        filters: { Town: { 1: { enabled: true, condition: 'Find records', linked: [2] } } },
+    });
+    await interceptor(ctx.chat, 4096, () => {}, 'normal');
+    assert.equal(calls, 4);
+    assert.deepEqual((await scan(nativeText)).map(entry => entry.comment), ['Archive', 'Map', 'Party', 'Lantern']);
+    assert.deepEqual(JSON.parse(ctx.chatMetadata.variables['路由激活规则']), ['Archive', 'Map']);
+    assert.deepEqual(extension_settings.st_lore_router.routing, {});
 });
 
 test('a different semantic pool cannot reuse hits from a pool with the same size', async () => {

@@ -17,8 +17,9 @@ import {
 import { runSemanticWorldbookSearch, clearSwipeCache } from './engine/retrieval_engine.js';
 import { packWorldbookEntries, formatPromptPayload } from './engine/injector.js';
 import { getRouteKey, getRouteCandidates, buildRouteDecision, applyRouteToWorldInfo, requestRouteSelection } from './engine/rule_router.js';
-import { DEFAULT_ROUTING, fetchModelForHost, importRuleRouterConfig, requestFlashCompletion } from './engine/routing_config.js';
+import { DEFAULT_ROUTING, fetchModelForHost, importRuleRouterConfig, requestFlashCompletion, resolveRoutingConfig } from './engine/routing_config.js';
 import { mountLoreSensePanel, mountStatusCapsule } from './ui/panel.js';
+import { mountSettingsEntry, openSettingsEntry } from './ui/settings_entry.js';
 
 const MODULE_NAME = 'st_lore_router';
 const PROMPT_TAG = 'lorerouter_worldbook';
@@ -93,6 +94,10 @@ function getConfig() {
     return cfg;
 }
 
+function getRoutingView(cfg, entries = [], options) {
+    return resolveRoutingConfig(cfg.routing, extension_settings.cultivation_rule_router, entries, options);
+}
+
 let panelView = null;
 let capsuleView = null;
 let lastSearchResult = null;
@@ -132,7 +137,10 @@ function setRouteVariables(ctx, result) {
     vars['路由激活规则'] = JSON.stringify([...(result?.kept ?? []), ...(result?.linked ?? [])]);
 }
 
-async function prepareRoute(settings, messages, signal) {
+async function prepareRoute(cfg, messages, signal) {
+    const routingView = getRoutingView(cfg);
+    let { settings } = routingView;
+    panelView?.syncRoutingSettings(routingView);
     if (!settings.enabled) return null;
     if (!settings.endpoint?.trim() || !settings.model?.trim()) {
         panelView?.syncRoutingResult({ reason: '请先填写路由 API 地址和模型。' });
@@ -150,6 +158,10 @@ async function prepareRoute(settings, messages, signal) {
     try {
         const entries = await worldInfoMod.getSortedEntries();
         if (signal.aborted) return null;
+        if (routingView.source === 'legacy') {
+            panelView?.syncRoutingSettings(getRoutingView(cfg, entries));
+            settings = getRoutingView(cfg, entries, { includeLegacyKey: true }).settings;
+        }
         const candidates = getRouteCandidates(entries, settings.rules);
         if (!candidates.length) {
             panelView?.syncRoutingResult({ reason: '当前世界书没有符合配置的路由候选。' });
@@ -224,6 +236,7 @@ async function refreshBooksList() {
 
     panelView?.sync({
         config: cfg,
+        routingView: getRoutingView(cfg),
         books: allBooks.map((b) => ({
             bookId: b.bookId,
             bookName: b.bookName,
@@ -297,7 +310,7 @@ globalThis.loreRouterGenerateInterceptor = async function loreRouterGenerateInte
     try {
         if (type !== 'impersonate') {
             setRouteVariables(ctx, null);
-            route = await prepareRoute(cfg.routing, messages, signal);
+            route = await prepareRoute(cfg, messages, signal);
             if (signal.aborted) return abort(true);
         }
         if (!cfg.enabled) {
@@ -370,8 +383,11 @@ globalThis.loreRouterGenerateInterceptor = async function loreRouterGenerateInte
 function createUiController() {
     return {
         onUpdateRouting(patch) {
-            Object.assign(getConfig().routing, patch);
+            const cfg = getConfig();
+            if (patch.source === undefined && getRoutingView(cfg).source === 'local') cfg.routing.source = 'local';
+            Object.assign(cfg.routing, patch);
             saveSettingsDebounced();
+            return getRoutingView(cfg);
         },
         async onLoadRoutingEntries() {
             if (typeof worldInfoMod?.getSortedEntries !== 'function') throw new Error('当前宿主无法读取原生世界书。');
@@ -388,10 +404,10 @@ function createUiController() {
         async onImportRouterConfig(data) {
             const cfg = getConfig();
             const { settings, count } = importRuleRouterConfig(data, cfg.routing);
-            cfg.routing = settings;
+            cfg.routing = { ...settings, source: 'local' };
             saveSettingsDebounced();
             await refreshBooksList();
-            return { count };
+            return { count, routingView: getRoutingView(cfg) };
         },
         onUpdateConfig(patch) {
             const cfg = getConfig();
@@ -509,22 +525,27 @@ function registerSlashCommands() {
         SlashCommandParser.addCommandObject(
             SlashCommand.fromProps({
                 name: 'lorerouter',
-                helpString: 'LoreRouter 语义世界书：/lorerouter status | clear | test <文本>',
+                helpString: 'LoreRouter 语义世界书 /lorerouter open | status | clear | test <文本>',
                 callback: async (_args, value) => {
                     const input = String(value || '').trim();
+                    if (input === 'open') {
+                        const doc = globalThis.document;
+                        if (doc && openSettingsEntry(doc)) return '';
+                        return '打开顶部「扩展」，展开「LoreRouter 语义世界书」。';
+                    }
                     if (input === 'clear') {
                         clearSwipeCache();
                         const chatId = String(getContext()?.chatId || 'default');
                         await idbSaveChatRuntimeState(chatId, { stickyMap: {}, cooldownMap: {}, mutedIds: [] });
-                        return 'LoreSense 缓存与本局粘性/冷却状态已清空。';
+                        return 'LoreRouter 缓存与本局粘性、冷却状态已清空。';
                     }
                     if (input.startsWith('test ')) {
                         const q = input.slice(5).trim();
                         const res = await createUiController().onRunSandboxTest(q);
-                        return `LoreSense 试跑命中 ${res.selected.length} 条 (${res.tookMs}ms · ${res.modeUsed})：${res.selected.map((s) => s.title).join('、') || '无'}`;
+                        return `LoreRouter 试跑命中 ${res.selected.length} 条 (${res.tookMs}ms · ${res.modeUsed})：${res.selected.map((s) => s.title).join('、') || '无'}`;
                     }
                     const cfg = getConfig();
-                    return `LoreSense ${cfg.enabled ? '已启用' : '已暂停'} · 模式=${cfg.mode} · 深度=@D${cfg.depth} · 最近命中=${lastSearchResult?.selected?.length ?? 0} 条`;
+                    return `LoreRouter ${cfg.enabled ? '已启用' : '已暂停'} · 模式=${cfg.mode} · 深度=@D${cfg.depth} · 最近命中=${lastSearchResult?.selected?.length ?? 0} 条`;
                 },
             })
         );
@@ -534,18 +555,8 @@ function registerSlashCommands() {
 }
 
 async function initExtension() {
-    await requestPersistentStorage();
     const controller = createUiController();
-
-    // Mount settings panel inside SillyTavern Extensions drawer
-    const settingsContainer = document.getElementById('extensions_settings2') || document.getElementById('extensions_settings');
-    if (settingsContainer) {
-        const wrapper = document.createElement('div');
-        wrapper.id = 'lorerouter_extension_container';
-        wrapper.style.marginBottom = '10px';
-        settingsContainer.appendChild(wrapper);
-        panelView = mountLoreSensePanel(wrapper, controller);
-    }
+    panelView = mountSettingsEntry(document, content => mountLoreSensePanel(content, controller));
 
     // Mount live status capsule above chat input area
     const formHost = document.getElementById('send_form') || document.getElementById('form_sheld');
@@ -556,7 +567,6 @@ async function initExtension() {
         capsuleView = mountStatusCapsule(capHost, controller);
     }
 
-    await refreshBooksList();
     registerSlashCommands();
 
     if (eventSource && event_types.CHAT_CHANGED) {
@@ -568,6 +578,8 @@ async function initExtension() {
             capsuleView?.update({ state: getConfig().enabled ? 'idle' : 'paused' });
         });
     }
+    await requestPersistentStorage();
+    await refreshBooksList();
 }
 
 if (typeof document !== 'undefined') {

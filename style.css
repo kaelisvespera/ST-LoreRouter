@@ -560,13 +560,64 @@
     color: var(--ls-text-muted);
 }
 
-.loresense-routing-enable {
-    align-self: flex-start;
+.loresense-settings-pane {
+    padding: 0;
+    border: 0;
+    background: none;
+    box-shadow: none;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+}
+
+.loresense-settings-pane [hidden] {
+    display: none !important;
+}
+
+.loresense-quick-guide p,
+.loresense-routing-status,
+.loresense-routing-section p.loresense-hint {
+    margin: 0;
+    overflow-wrap: anywhere;
+}
+
+.loresense-quick-guide p {
+    color: var(--ls-text-muted);
+}
+
+.loresense-quick-guide strong,
+.loresense-field-label {
+    color: var(--ls-text);
+}
+
+.loresense-section-head,
+.loresense-routing-editor-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.loresense-routing-section h2 {
+    margin: 0;
+    font-size: 15px;
+}
+
+.loresense-routing-feedback:empty,
+.loresense-routing-editor > .loresense-hint:empty {
+    display: none;
+}
+
+.loresense-switch input:focus-visible + .loresense-switch-track,
+.loresense-settings-pane summary:focus-visible {
+    outline: 2px solid var(--ls-accent);
+    outline-offset: 2px;
 }
 
 .loresense-routing-editor,
 .loresense-routing-rules,
-.loresense-routing-result {
+.loresense-routing-result,
+.loresense-model-fields {
     display: flex;
     flex-direction: column;
     gap: 7px;
@@ -574,8 +625,7 @@
     overflow-wrap: anywhere;
 }
 
-.loresense-routing-editor,
-.loresense-routing-result {
+.loresense-routing-editor {
     border-top: 1px solid var(--ls-border);
     padding-top: 10px;
 }
@@ -882,6 +932,9 @@
     }
     .loresense-card {
         padding: 10px;
+    }
+    .loresense-settings-pane {
+        padding: 0;
     }
     .loresense-grid-2,
     .loresense-grid-3 {

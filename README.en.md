@@ -10,9 +10,15 @@ In TauriTavern or SillyTavern, open **Extensions → Install Extension**. Paste 
 https://github.com/kaelisvespera/ST-LoreRouter.git
 ```
 
-Pause the previous LoreSense and Rule Router extensions before your first turn with LoreRouter. In the **Rule Router** section, configure an OpenAI-compatible API and add conditions for native World Info entries. The legacy Rule Router JSON export can be imported from the same section. Enter your API key separately.
+Open **Extensions → LoreRouter** and read **使用说明** to get started. The drawer also appears in Menu Cleaner's Extensions layout.
+
+LoreRouter can read Rule Router settings saved in the same Tavern instance. Pause the previous LoreSense and Rule Router extensions before using LoreRouter. In **规则路由**, switch on routing and check your rules. If you are starting fresh, set up an OpenAI-compatible API, add a native World Info entry and write when it should be included. Configuration from another instance can be imported as a Rule Router JSON export. Enter the API key separately for file imports.
 
 An approved green entry skips keyword matching and its own random activation check. Native placement, disabled state, inclusion groups, timing and token budgets still apply. The panel shows the router's decision for the current turn. Model errors leave native scanning and semantic retrieval available for that turn.
+
+## v0.1.1
+
+The settings panel now includes a short guide and opens the model and rule forms when you need them. LoreRouter can read the previous Rule Router configuration and uses a standard extension drawer that Menu Cleaner recognizes.
 
 ## v0.1.0
 

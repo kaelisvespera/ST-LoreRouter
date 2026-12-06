@@ -1,0 +1,65 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { mountSettingsEntry, openSettingsEntry } from '../ui/settings_entry.js';
+
+function makeDocument(...ids) {
+    function createElement(tag = 'div') {
+        return {
+            tag, children: [], className: '', style: {}, attrs: {},
+            append(...children) { this.children.push(...children); },
+            appendChild(child) { this.append(child); },
+            setAttribute(name, value) { this.attrs[name] = value; },
+            querySelector(selector) {
+                const classes = selector.slice(1).split('.');
+                return this.children.find(child => classes.every(name => child.className.split(' ').includes(name))) ?? null;
+            },
+            getClientRects() { return this.style.display === 'none' ? [] : [{}]; },
+            scrollIntoView() { this.scrolled = true; },
+            focus() { this.focused = true; },
+            click() { this.children.at(-1).className = 'inline-drawer-icon up'; this.clicks = (this.clicks ?? 0) + 1; },
+        };
+    }
+    const roots = ids.map(id => Object.assign(createElement(), { id }));
+    function find(elements, id) {
+        for (const element of elements) {
+            if (element.id === id) return element;
+            const nested = find(element.children, id);
+            if (nested) return nested;
+        }
+        return null;
+    }
+    return { getElementById: id => find(roots, id), createElement };
+}
+
+test('menu cleaner can discover the named LoreRouter drawer and move its settings together', () => {
+    const doc = makeDocument('extensions_settings', 'extensions_settings2', 'cleaner_column');
+    const panel = {};
+    let mounted;
+    assert.equal(mountSettingsEntry(doc, content => { mounted = content; return panel; }), panel);
+    const nativeColumn = doc.getElementById('extensions_settings2');
+    const drawer = nativeColumn.children.find(child => child.querySelector('.inline-drawer-header'));
+    assert.equal(drawer.id, 'lorerouter_extension_container');
+    assert.equal(drawer.className, 'inline-drawer');
+    const header = drawer.querySelector('.inline-drawer-header');
+    assert.equal(header.tag, 'button');
+    assert.equal(header.children[0].textContent, 'LoreRouter 语义世界书');
+    assert.equal(header.attrs['aria-controls'], mounted.id);
+    assert.equal(drawer.querySelector('.inline-drawer-content'), mounted);
+    assert.equal(mounted.style.display, 'none');
+
+    doc.getElementById('cleaner_column').appendChild(nativeColumn.children.pop());
+    assert.equal(mountSettingsEntry(doc, () => assert.fail('the moved drawer is still mounted')), null);
+    assert.equal(openSettingsEntry(doc), true);
+    assert.equal(openSettingsEntry(doc), true);
+    assert.equal(header.clicks, 1);
+    assert.equal(header.focused, true);
+    drawer.style.display = 'none';
+    assert.equal(openSettingsEntry(doc), false);
+});
+
+test('mounts in the first extension column when it is the only column', () => {
+    const doc = makeDocument('extensions_settings');
+    mountSettingsEntry(doc, () => ({ }));
+    assert.equal(doc.getElementById('extensions_settings').children.length, 1);
+    assert.equal(mountSettingsEntry(makeDocument(), () => assert.fail('there is no host drawer')), null);
+});
