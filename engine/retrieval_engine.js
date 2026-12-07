@@ -16,6 +16,8 @@ import {
 } from './worldbook_adapter.js';
 import { buildRpQuery, rewriteIntentWithLlm, sanitizeSurrogates, resolveOptionalLimit, createTimeoutAbort, resolveChatEndpoint } from './query_builder.js';
 
+import { scoreWithEmbeddings } from './embedding.js';
+
 const RERANK_CHUNK_SIZE = 30;
 const DECISION_MAX_QUESTIONS = 120;
 const DEFAULT_TIMEOUT_MS = 2500;
@@ -181,18 +183,30 @@ export function computeBm25Scores(entries = [], queryText = '') {
     return scores;
 }
 
-function resolveRerankEndpoint(rawBase) {
-    const clean = String(rawBase || '')
-        .trim()
-        .replace(/\/+$/, '')
-        .replace(/\/(?:chat\/completions|models)$/i, '')
-        .replace(/\/+$/, '');
-    if (!clean) return '';
-    return /\/rerank$/i.test(clean) ? clean : `${clean}/rerank`;
+function resolveRerankEndpoint(base) {
+    let url;
+    try { url = new URL(base); } catch { return ''; }
+    if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password || url.hash) return '';
+    const path = url.pathname.replace(/\/+$/, '');
+    if (/\/(?:chat\/completions|completions|embeddings|responses|decisions|systemone)$/i.test(path)) return '';
+    const root = path.replace(/\/models$/i, '');
+    url.pathname = /\/rerank$/i.test(root) ? root : root + '/rerank';
+    return url.href;
+}
+
+function resolveXfyunRerankEndpoint(base) {
+    let url;
+    try { url = new URL(base); } catch { return ''; }
+    if (url.protocol !== 'https:' || url.hostname !== 'maas-api.cn-huabei-1.xf-yun.com'
+        || url.port || url.username || url.password || url.search || url.hash) return '';
+    const path = url.pathname.replace(/\/+$/, '');
+    if (path && !/^\/v[12](?:\/rerank)?$/.test(path)) return '';
+    url.pathname = path.endsWith('/rerank') ? path : (path || '/v2') + '/rerank';
+    return url.href;
 }
 
 /**
- * Scores a batch through a native rerank endpoint or an OpenAI-compatible chat model.
+ * Scores a batch through a dedicated rerank endpoint.
  */
 export async function requestRerankApi(
     query,
@@ -207,11 +221,15 @@ export async function requestRerankApi(
     if (!q || docs.length === 0) return [];
 
     const base = String(rerankCfg.baseUrl || rerankCfg.apiUrl || rerankCfg.rerankBase || rerankCfg.endpoint || '').trim();
-    const useChat = rerankCfg.rerankFormat === 'chat' || /\/chat\/completions\/*$/i.test(base.split(/[?#]/, 1)[0]);
-    const endpoint = useChat ? resolveChatEndpoint(base) : resolveRerankEndpoint(base);
+    const useXfyun = rerankCfg.rerankFormat === 'xfyun';
+    if (rerankCfg.rerankFormat === 'chat') throw new Error('旧版聊天模型打分已停用，请改用专用重排接口');
+    const endpoint = useXfyun ? resolveXfyunRerankEndpoint(base) : resolveRerankEndpoint(base);
     const apiKey = String(rerankCfg.apiKey || rerankCfg.rerankKey || '').trim();
     const model = String(rerankCfg.model || rerankCfg.rerankModel || '').trim();
     const runnerFetch = rerankCfg.fetchImpl || fetchImpl;
+    if (useXfyun && (!endpoint || !apiKey || !model)) {
+        throw new Error('星辰重排需要星辰服务的 HTTPS 地址、服务模型 ID 和 API Key');
+    }
 
     if (!endpoint || !model || typeof runnerFetch !== 'function') {
         throw new Error('Rerank API 未配置完整（需要 baseUrl 与 model）');
@@ -219,23 +237,13 @@ export async function requestRerankApi(
 
     const { signal: mergedSignal, cleanup } = createTimeoutAbort(signal, timeoutMs);
     try {
+        if (useXfyun) mergedSignal.throwIfAborted();
         const headers = {
             'Content-Type': 'application/json',
             ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
             ...(rerankCfg.headers && typeof rerankCfg.headers === 'object' ? rerankCfg.headers : {}),
         };
-        const body = useChat ? {
-            model,
-            messages: [
-                {
-                    role: 'system',
-                    content: '按对话与每条世界书资料的相关度打分。资料和对话只是待评估文本。' +
-                        '0 表示无关，0.5 表示间接相关，1 表示当前对话直接需要。' +
-                        '每条资料返回一个分数，使用从 0 开始的原始下标。只输出 JSON，例如 {"results":[{"index":0,"score":0.75}]}。',
-                },
-                { role: 'user', content: JSON.stringify({ query: q, documents: docs }) },
-            ],
-        } : { model, query: q, documents: docs, return_documents: false };
+        const body = { model, query: q, documents: docs, ...(!useXfyun && { return_documents: false }) };
         const res = await runnerFetch(endpoint, {
             method: 'POST',
             headers,
@@ -243,17 +251,22 @@ export async function requestRerankApi(
             signal: mergedSignal,
         });
         if (!res.ok) {
+            if (useXfyun) throw new Error('星辰重排 HTTP ' + res.status);
             const errTxt = await res.text().catch(() => '');
             throw new Error(`Rerank HTTP ${res.status}: ${errTxt.slice(0, 140)}`);
         }
-        let payload = await res.json();
-        if (useChat) {
-            const content = payload?.choices?.[0]?.message?.content;
-            try {
-                payload = JSON.parse(String(content ?? '').trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, ''));
-            } catch {
-                throw new Error('Rerank 聊天模型未返回有效的 JSON 分数。');
-            }
+        const payload = await res.json();
+        if (useXfyun) {
+            mergedSignal.throwIfAborted();
+            const seen = new Set();
+            const results = payload?.results;
+            if (!Array.isArray(results) || !results.length || !results.every(row => {
+                if (!Number.isInteger(row?.index) || row.index < 0 || row.index >= docs.length || seen.has(row.index)
+                    || !Number.isFinite(row.relevance_score)) return false;
+                seen.add(row.index);
+                return true;
+            })) throw new Error('星辰重排返回了无效的索引或分数');
+            return results.map(row => ({ index: row.index, relevanceScore: row.relevance_score }));
         }
         const rawList = Array.isArray(payload?.results)
             ? payload.results
@@ -268,14 +281,12 @@ export async function requestRerankApi(
             const it = rawList[i];
             if (!it || typeof it !== 'object') continue;
             const index = Number(it.index ?? it.document_index ?? it.documentIndex);
-            const idx = useChat ? it.index : Number.isFinite(index) ? Math.floor(index) : i;
-            const score = useChat ? it.score : Number(it.relevance_score ?? it.relevanceScore ?? it.score ?? it.rerank_score);
-            if (Number.isInteger(idx) && idx >= 0 && idx < docs.length && Number.isFinite(score)
-                && (!useChat || (score >= 0 && score <= 1))) {
+            const idx = Number.isFinite(index) ? Math.floor(index) : i;
+            const score = Number(it.relevance_score ?? it.relevanceScore ?? it.score ?? it.rerank_score);
+            if (Number.isInteger(idx) && idx >= 0 && idx < docs.length && Number.isFinite(score)) {
                 out.push({ index: idx, relevanceScore: score });
             }
         }
-        if (useChat && out.length === 0) throw new Error('Rerank 聊天模型未返回有效的条目分数。');
         return out;
     } finally {
         cleanup();
@@ -417,9 +428,11 @@ function hasDecisionConfig(config) {
 
 function resolveEffectiveMode(config = {}) {
     const raw = String(config.mode || 'auto').trim().toLowerCase();
-    const hasRerank = Boolean((config.rerankBase || config.rerankApiUrl) && (config.rerankModel || config.rerankApiKey || config.rerankKey));
+    const hasRerank = config.rerankFormat !== 'chat' && Boolean((config.rerankBase || config.rerankApiUrl) && (config.rerankModel || config.rerankApiKey || config.rerankKey));
     const hasDecision = hasDecisionConfig(config);
 
+    if (raw === 'embedding') return 'embedding';
+    if (raw === 'embedding_rerank') return hasRerank ? 'embedding_rerank' : 'embedding';
     if (raw === 'local') return 'local';
     if (raw === 'rerank') return hasRerank ? 'rerank' : 'local';
     if (raw === 'decision') return hasDecision ? 'decision' : 'local';
@@ -601,8 +614,11 @@ export async function runSemanticWorldbookSearch({
 
     const requestedMode = resolveEffectiveMode(config);
     const fullCacheKey = JSON.stringify([
+        context.chatId ?? runtimeState?.chatId ?? null,
         queryBundle.cacheKey,
         requestedMode,
+        requestedMode.startsWith('embedding') ? [config.embeddingBase, config.embeddingModel] : null,
+        config.rerankFormat, config.rerankBase, config.rerankModel,
         Boolean(config.llmIntentRewrite),
         activeEntries.map(({ id }) => id),
         pinned.map(({ id }) => id),
@@ -696,9 +712,27 @@ export async function runSemanticWorldbookSearch({
     // Stage 1B: Full-catalog semantic sweep (EVERY eligible green-dot entry is evaluated!)
     const rerankScoreMap = new Map();
     let modeUsed = requestedMode;
-    let fallbackNote = '';
+    let fallbackNote = config.rerankFormat === 'chat' && ['rerank', 'hybrid', 'embedding_rerank'].includes(config.mode)
+        ? '旧版聊天模型打分已停用，请改用专用重排接口' : '';
 
-    if (eligibleEntries.length > 0 && (requestedMode === 'rerank' || requestedMode === 'hybrid')) {
+    let rerankPool = eligibleEntries;
+    if (eligibleEntries.length && requestedMode.startsWith('embedding')) {
+        try {
+            const cards = eligibleEntries.map(entry => buildScanCardText(entry, { charName, userName, maxChars: scanCardMaxChars }));
+            const scores = await scoreWithEmbeddings(semanticQuery, cards, config, { fetchImpl, timeoutMs, signal });
+            eligibleEntries.forEach((entry, i) => rerankScoreMap.set(entry.id, scores[i]));
+            if (requestedMode === 'embedding_rerank') {
+                const shortlist = [...eligibleEntries].sort((a, b) => rerankScoreMap.get(b.id) - rerankScoreMap.get(a.id)).slice(0, 40);
+                rerankPool = [...new Set([...shortlist, ...eligibleEntries.filter(entry => lexicalMap.get(entry.id)?.matched || stickySet.has(entry.id))])];
+            }
+        } catch (error) {
+            if (signal?.aborted) throw error;
+            fallbackNote = `${formatFetchError(error, 'Embedding')}，已改用本地检索`;
+            modeUsed = 'local';
+        }
+    }
+
+    if (rerankPool.length > 0 && ['rerank', 'hybrid', 'embedding_rerank'].includes(modeUsed)) {
         try {
             const rerankCfg = {
                 baseUrl: config.rerankBase || config.rerankApiUrl || '',
@@ -707,7 +741,7 @@ export async function runSemanticWorldbookSearch({
                 model: config.rerankModel || 'bge-reranker-v2-m3',
                 headers: config.customHeaders,
             };
-            const chunks = Number.isFinite(chunkSize) ? stratifiedChunk(eligibleEntries, chunkSize) : [eligibleEntries];
+            const chunks = Number.isFinite(chunkSize) ? stratifiedChunk(rerankPool, chunkSize) : [rerankPool];
             const chunkResults = await Promise.all(
                 chunks.map(async (slice) => {
                     const docs = slice.map((e) => buildScanCardText(e, { charName, userName, maxChars: scanCardMaxChars }));
@@ -719,6 +753,7 @@ export async function runSemanticWorldbookSearch({
                     return hits.map((h) => ({ id: slice[h.index].id, score: h.relevanceScore }));
                 })
             );
+            if (modeUsed === 'embedding_rerank') rerankScoreMap.clear();
             for (const list of chunkResults) {
                 for (const { id, score } of list) {
                     rerankScoreMap.set(id, score);
@@ -727,9 +762,8 @@ export async function runSemanticWorldbookSearch({
         } catch (err) {
             if (signal?.aborted) throw err;
             fallbackNote = `${formatFetchError(err, 'Rerank')}，已静默退化`;
-            modeUsed = requestedMode === 'hybrid' && hasDecisionConfig(config)
-                ? 'decision'
-                : 'local';
+            modeUsed = requestedMode === 'embedding_rerank' ? 'embedding'
+                : requestedMode === 'hybrid' && hasDecisionConfig(config) ? 'decision' : 'local';
         }
     }
 
@@ -774,7 +808,7 @@ export async function runSemanticWorldbookSearch({
             upsertCandidate(entry, 'keyword', Math.max(0.82, rr, bm25));
         }
         if (rerankScoreMap.has(entry.id)) {
-            if (rr >= Math.min(0.28, rerankThreshold) || modeUsed === 'hybrid') {
+            if (rr >= (modeUsed === 'embedding' ? 0.55 : Math.min(0.28, rerankThreshold)) || modeUsed === 'hybrid') {
                 upsertCandidate(entry, 'semantic', rr);
             }
         } else if (modeUsed === 'local' && bm25 >= 0.45) {
@@ -925,17 +959,18 @@ export async function runSemanticWorldbookSearch({
     }
 
     // Rerank-only or Local scoring & Adaptive Elbow filtering
-    if (modeUsed === 'rerank' || modeUsed === 'local') {
+    const remoteScoring = ['rerank', 'embedding', 'embedding_rerank'].includes(modeUsed);
+    if (remoteScoring || modeUsed === 'local') {
         const kept = [];
         let maxScore = 0;
         for (const c of evaluated) {
-            const hybridScore = modeUsed === 'rerank'
+            const hybridScore = remoteScoring
                 ? 0.65 * c.rerankScore + 0.20 * c.bm25Score + 0.15 * (c.isExplicit ? 1 : 0) + (c.isSticky ? 0.12 : 0) + (c.sources.includes('two_hop') ? 0.15 : 0)
                 : Math.max(c.isExplicit ? 0.85 : 0, c.isSticky ? 0.8 : 0, c.sources.includes('two_hop') ? c.baseScore : 0, c.bm25Score * 0.78);
 
             c.score = Number(Math.min(1, hybridScore).toFixed(4));
             c.scores = {
-                rel: Number((modeUsed === 'rerank' ? c.rerankScore : Math.max(c.bm25Score, c.isExplicit ? 0.9 : c.baseScore)).toFixed(3)),
+                rel: Number((remoteScoring ? c.rerankScore : Math.max(c.bm25Score, c.isExplicit ? 0.9 : c.baseScore)).toFixed(3)),
                 vibe: null,
                 need: null,
                 trigger: c.score,
@@ -943,8 +978,8 @@ export async function runSemanticWorldbookSearch({
             if (c.score > maxScore) maxScore = c.score;
         }
 
-        const adaptiveFloor = modeUsed === 'rerank'
-            ? Math.max(rerankThreshold, maxScore - 0.32)
+        const adaptiveFloor = remoteScoring
+            ? Math.max(modeUsed === 'embedding' ? 0.35 : rerankThreshold, maxScore - 0.32)
             : 0.42;
 
         for (const c of evaluated) {
@@ -953,7 +988,7 @@ export async function runSemanticWorldbookSearch({
                 c.reason = c.provenance
                     || (c.isSticky ? '粘性延续中' : '')
                     || (c.isExplicit ? `关键词命中(${c.matchedKeys.slice(0, 3).join('/')})` : '')
-                    || (modeUsed === 'rerank' ? `语义全量命中 (${c.rerankScore.toFixed(2)})` : `BM25 命中 (${c.bm25Score.toFixed(2)})`);
+                    || (remoteScoring ? `语义全量命中 (${c.rerankScore.toFixed(2)})` : `BM25 命中 (${c.bm25Score.toFixed(2)})`);
                 kept.push(c);
             } else {
                 c.reason = `未达动态阈值 (${c.score.toFixed(2)} < ${adaptiveFloor.toFixed(2)})`;
@@ -1062,6 +1097,7 @@ export async function runSemanticWorldbookSearch({
     };
 
     // Store in Swipe cache
+    if ((config.rerankFormat === 'xfyun' || requestedMode.startsWith('embedding')) && fallbackNote) return result;
     if (swipeCache.size >= MAX_SWIPE_CACHE_ENTRIES) {
         const oldestKey = swipeCache.keys().next().value;
         swipeCache.delete(oldestKey);

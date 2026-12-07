@@ -1,12 +1,12 @@
 {
-    "display_name": "LoreRouter 语义世界书",
+    "display_name": "LoreRouter语义世界书",
     "loading_order": 45,
     "requires": [],
     "optional": [],
     "js": "index.js",
     "css": "style.css",
     "author": "LoreSense / kaelisvespera",
-    "version": "0.1.3",
+    "version": "0.1.4",
     "homePage": "https://github.com/kaelisvespera/ST-LoreRouter",
     "generate_interceptor": "loreRouterGenerateInterceptor",
     "auto_update": false

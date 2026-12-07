@@ -19,7 +19,8 @@ dialog.lr-dialog::backdrop {
 
 .lr-workspace {
     box-sizing: border-box;
-    --lr-paper: var(--SmartThemeBlurTintColor, #f9fbfa);
+    /* The host may provide a nearly transparent glass tint. Keep its hue, not its alpha. */
+    --lr-paper: #f9fbfa;
     --lr-ink: var(--SmartThemeBodyColor, #213431);
     --lr-muted: color-mix(in srgb, var(--lr-ink) 72%, var(--lr-paper));
     --lr-line: color-mix(in srgb, var(--lr-ink) 15%, transparent);
@@ -33,6 +34,7 @@ dialog.lr-dialog::backdrop {
     font-size: 15px;
     line-height: 1.55;
     color: var(--lr-ink);
+    background: #f9fbfa;
     background: var(--lr-paper);
     width: 100%;
     max-width: 100%;
@@ -275,4 +277,10 @@ dialog.lr-dialog::backdrop {
     .lr-toolbar, .lr-grid { grid-template-columns: minmax(0, 1fr); }
     .lr-workspace h2 { font-size: 1.22em; }
     .lr-tabs button { font-size: .78em; }
+}
+
+@supports (color: rgb(from #000 r g b / 1)) {
+    .lr-workspace {
+    --lr-paper: rgb(from var(--SmartThemeBlurTintColor, #f9fbfa) r g b / 1);
+    }
 }

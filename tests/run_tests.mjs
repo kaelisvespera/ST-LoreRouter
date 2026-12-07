@@ -205,51 +205,22 @@ test('Test 6: 全量分块并发 Rerank 模式——无关键词隐喻也能精�
     assert.ok(res.selected.some((s) => s.id === 'demo:2'), '无关键词隐喻必须命中缚魂银契');
 });
 
-test('Rerank 支持 OpenAI 兼容基础地址和完整聊天端点', async () => {
-    const parsed = parseWorldbookJson(DEMO_RAW, { bookId: 'chat-rerank' });
-    const query = '她攥住发凉的左手腕，皮肤下像有一圈铁丝收紧。';
-    let calls = 0;
-    const runChat = async (url, init) => {
-        calls++;
-        assert.equal(url, 'https://mock.local/v1/chat/completions');
-        assert.equal(init.headers.Authorization, 'Bearer example');
-        const body = JSON.parse(init.body);
-        assert.equal(body.model, 'chat-model');
-        assert.equal(body.messages[0].role, 'system');
-        const input = JSON.parse(body.messages[1].content);
-        assert.ok(input.query.includes(query));
-        const results = input.documents.map((document, index) => ({
-            index,
-            score: document.includes('缚魂银契') ? 0.94 : 0.09,
-        }));
-        return createJsonResponse({
-            choices: [{ message: { content: '```json\n' + JSON.stringify({ results }) + '\n```' } }],
-        });
-    };
-
+test('Rerank no longer sends chat-model requests, including legacy saved options', async () => {
+    const never = () => assert.fail('a chat endpoint must not receive any worldbook data');
+    for (const config of [
+        { baseUrl: 'https://mock.local/v1', rerankFormat: 'chat' },
+        { baseUrl: 'https://mock.local/v1/chat/completions/' },
+    ]) {
+        await assert.rejects(requestRerankApi('query', ['doc'], { model: 'legacy', ...config }, { fetchImpl: never }));
+    }
+    const book = parseWorldbookJson(DEMO_RAW, { bookId: 'legacy-rerank' });
     const result = await runSemanticWorldbookSearch({
-        entries: parsed.entries,
-        chatMessages: [{ is_user: true, mes: query }],
-        config: {
-            mode: 'rerank', rerankFormat: 'chat', rerankBase: 'https://mock.local/v1',
-            rerankModel: 'chat-model', rerankKey: 'example', rerankChunkSize: 4, bypassCache: true,
-        },
-        fetchImpl: runChat,
+        entries: book.entries, chatMessages: [{ is_user: true, mes: 'harbor' }],
+        config: { mode: 'rerank', rerankFormat: 'chat', rerankBase: 'https://mock.local/v1', rerankModel: 'legacy' },
+        fetchImpl: never,
     });
-    assert.equal(result.modeUsed, 'rerank');
-    assert.equal(calls, 3);
-    assert.ok(result.selected.some(item => item.id === 'chat-rerank:2'));
-
-    const direct = await requestRerankApi(query, ['无关', '缚魂银契'], {
-        baseUrl: 'https://mock.local/v1/chat/completions/', model: 'chat-model', apiKey: 'example',
-    }, { fetchImpl: runChat });
-    assert.deepEqual(direct, [{ index: 0, relevanceScore: 0.09 }, { index: 1, relevanceScore: 0.94 }]);
-
-    await assert.rejects(requestRerankApi(query, ['无关'], {
-        baseUrl: 'https://mock.local/v1/chat/completions', model: 'chat-model',
-    }, {
-        fetchImpl: async () => createJsonResponse({ choices: [{ message: { content: '{"results":[{"index":2,"score":1}]}' } }] }),
-    }), /未返回有效的条目分数/);
+    assert.equal(result.modeUsed, 'local');
+    assert.match(result.reason, /已停用/);
 });
 
 test('Test 7: Hybrid 模式——日常闲聊下黑历史因 vibe < 0.25 被防出戏硬拦截', async () => {

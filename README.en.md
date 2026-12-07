@@ -9,9 +9,20 @@ In TauriTavern or SillyTavern, open **Extensions → Install Extension**. Paste 
 ## Use it
 
 - **规则路由** reads already saved Rule Router settings. Edit the endpoint, model, key or any rule directly in the panel. Enable a rule and write when it should be included. You can add links to entries within the same book. For a new model, use an OpenAI-compatible chat endpoint.
-- **语义检索** automatically lists the books available in Tavern. Local search needs no API when intent rewriting is off. Rerank orders candidates by relevance and can use a dedicated rerank service or a chat model. Decision judges relevance and scene fit. Hybrid uses both. Rule routing, Rerank, Decision and intent rewriting each accept an OpenAI-compatible base URL or a full /chat/completions URL.
+- **语义检索** automatically lists the books available in Tavern. Local search needs no API when intent rewriting is off. Rerank orders candidates by relevance using dedicated rerank services only. Decision judges relevance and scene fit. Hybrid uses both. Rule routing, Decision and intent rewriting each accept an OpenAI-compatible base URL or a full /chat/completions URL.
 - **本轮记录** shows the latest decision and retrieval results inside LoreRouter. Semantic hits enter the native World Info scan with their original positions, depths, roles and outlets. Native budget, groups and timing still apply.
 - **使用说明** has detailed instructions, examples and the most recent two update notes.
+
+## v0.1.4
+
+- Removed chat-model scoring from Rerank and made panel backgrounds readable under frosted-glass themes.
+
+- Semantic search adds opt-in OpenAI-compatible Embeddings (including SiliconFlow) and an Embeddings + Rerank mode. Scoped candidate summaries are cached as vectors in memory; rule routing is unchanged.
+
+- Rerank has a dedicated iFlytek Xingchen MaaS protocol, using the published service URL, model ID and API key. Supports v2, legacy v1, and complete rerank endpoints.
+
+- Semantic retrieval only considers books active in the current chat and never adds inactive entries to the native scan.
+- The display name is now LoreRouter语义世界书 in the extension and extension manager.
 
 ## v0.1.3
 

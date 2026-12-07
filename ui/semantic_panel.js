@@ -1,5 +1,7 @@
 const MODES = [
     { value: 'local', label: '纯本地 · 直接可用', hint: '用词和文本相关度挑设定。关闭意图拆解时，检索全在本地完成。' },
+    { value: 'embedding', label: '向量检索 · Embedding', hint: '先用向量找意思相近的设定。启用后，检索文本与当前聊天允许检索的条目摘要会发往你填写的接口。' },
+    { value: 'embedding_rerank', label: '向量 + 重排', hint: '向量先找候选，再交给重排模型复审。关键词命中和黏性条目不被这一轮预筛丢弃。' },
     { value: 'rerank', label: 'Rerank · 按相关度排序', hint: '让重排模型给候选条目打相关度分，适合关键词经常换说法的对话。' },
     { value: 'decision', label: 'Decision · 判断情境', hint: '让模型判断相关度、氛围和当前情境是否需要这条设定。' },
     { value: 'hybrid', label: 'Hybrid · 排序后复核', hint: '用 Rerank 排序，再由 Decision 复核。需要填写两个接口。' },
@@ -96,7 +98,7 @@ export function mountSemanticSection(controller, ui) {
         const sources = Array.isArray(book.sources) ? book.sources : [];
         const labels = [...new Set(sources.map((source) => SOURCE_LABELS[source]).filter(Boolean))];
         const count = book.count ?? book.entryCount;
-        const meta = [Number.isFinite(count) ? `${count} 条条目` : '', ...labels].filter(Boolean).join(' · ');
+        const meta = [Number.isFinite(count) ? `${count} 条条目` : '', ...labels, bookIsActive(book) ? '' : '当前聊天未启用，不参与检索'].filter(Boolean).join(' · ');
         return el('label', { className: 'lr-row lr-book-row' }, [
             input,
             el('div', { className: 'lr-row-body' }, [el('strong', { text: title }), meta ? el('p', { className: 'lr-muted', text: meta }) : null]),
@@ -117,14 +119,33 @@ export function mountSemanticSection(controller, ui) {
     };
     const rerankFormat = el('select', { className: 'lr-control' }, [
         el('option', { value: 'rerank', text: '专用重排接口' }),
-        el('option', { value: 'chat', text: 'OpenAI 兼容聊天接口' }),
+        el('option', { value: '', text: '请选择专用重排服务', disabled: true }),
+        el('option', { value: 'xfyun', text: '讯飞星辰重排' }),
     ]);
     fields.set('rerankFormat', rerankFormat);
+    const xfyunHint = el('p', { className: 'lr-muted', hidden: true,
+        text: '请从星辰已发布的重排服务复制 API 地址、服务模型 ID 和 API Key。兼容 /v2、旧 /v1 和完整 /rerank 地址。' });
+    const legacyRerankHint = el('p', { className: 'lr-muted', hidden: true,
+        text: '旧版聊天模型打分已停用。请选专用重排接口，填入新的重排服务配置再保存。' });
+    function syncRerankFormat() {
+        legacyRerankHint.hidden = rerankFormat.value !== '';
+        const xfyun = rerankFormat.value === 'xfyun';
+        xfyunHint.hidden = !xfyun;
+        fields.get('rerankBase').placeholder = xfyun ? 'https://maas-api.cn-huabei-1.xf-yun.com/v2' : 'https://api.example.com/v1';
+    }
+    rerankFormat.addEventListener('change', syncRerankFormat);
     const rerank = el('div', { className: 'lr-model-group' }, [
         el('h3', { text: 'Rerank 重排接口' }),
         field('接口类型', rerankFormat),
+        xfyunHint, legacyRerankHint,
         inputField('rerankBase', 'API 地址', 'url', { placeholder: 'https://api.example.com/v1' }),
         el('div', { className: 'lr-grid' }, [inputField('rerankModel', '模型 ID'), inputField('rerankKey', 'API Key', 'password', { autocomplete: 'new-password' })]),
+    ]);
+    const embedding = el('div', { className: 'lr-model-group' }, [
+        el('h3', { text: 'Embedding 向量接口' }),
+        inputField('embeddingBase', 'API 地址', 'url', { placeholder: 'https://api.siliconflow.cn/v1' }),
+        el('div', { className: 'lr-grid' }, [inputField('embeddingModel', '向量模型 ID'), inputField('embeddingKey', 'API Key', 'password', { autocomplete: 'new-password' })]),
+        el('p', { className: 'lr-muted', text: '支持硅基流动、讯飞星辰等 OpenAI 兼容接口，基础地址或完整 /embeddings 均可。请填写向量模型 ID，不要填重排或聊天模型。' }),
     ]);
     const decision = el('div', { className: 'lr-model-group' }, [
         el('h3', { text: 'Decision 情境判断接口' }),
@@ -133,7 +154,7 @@ export function mountSemanticSection(controller, ui) {
     ]);
     const save = el('button', { type: 'submit', className: 'lr-button lr-button-primary', text: '保存检索设置' });
     const modelForm = el('form', { className: 'lr-form', onInput: () => { modelDirty = true; }, onChange: () => { modelDirty = true; }, onSubmit: saveSettings }, [
-        field('检索方式', mode), modeHint, rerank, decision,
+        field('检索方式', mode), modeHint, embedding, rerank, decision,
         disclosure('意图拆解', [
             el('label', { className: 'lr-check-label' }, [intent, '用聊天模型改写检索词']),
             el('p', { className: 'lr-muted', text: '例如把「那里怎么走」改成「码头路线」。开启后会多一次模型调用。' }),
@@ -173,6 +194,10 @@ export function mountSemanticSection(controller, ui) {
         try {
             const result = await controller.onRunSandboxTest(query);
             const matches = (result?.selected || []).map((hit) => hit.title || hit.entry?.title || hit.id).filter(Boolean);
+            if (result?.trace?.fallbackNote) {
+                tryResult.textContent = result.trace.fallbackNote + (matches.length ? '；命中：' + matches.join('、') : '');
+                return;
+            }
             tryResult.textContent = matches.length ? `命中 ${matches.length} 条 · ${matches.join('、')}` : '这句话没有命中条目。';
         } catch (error) {
             tryResult.textContent = `试跑失败。${error.message}`;
@@ -183,7 +208,8 @@ export function mountSemanticSection(controller, ui) {
 
     function updateModeFields() {
         modeHint.textContent = MODES.find((item) => item.value === mode.value)?.hint || '';
-        rerank.hidden = !['auto', 'rerank', 'hybrid'].includes(mode.value);
+        embedding.hidden = !['embedding', 'embedding_rerank'].includes(mode.value);
+        rerank.hidden = !['auto', 'rerank', 'hybrid', 'embedding_rerank'].includes(mode.value);
         decision.hidden = !['auto', 'decision', 'hybrid'].includes(mode.value);
     }
 
@@ -191,7 +217,8 @@ export function mountSemanticSection(controller, ui) {
         mode.value = cfg.mode || 'auto';
         intent.checked = Boolean(cfg.llmIntentRewrite);
         for (const [key, input] of fields) input.value = cfg[key] ?? '';
-        rerankFormat.value = cfg.rerankFormat || 'rerank';
+        rerankFormat.value = cfg.rerankFormat === 'chat' ? '' : cfg.rerankFormat || 'rerank';
+        syncRerankFormat();
         for (const [key, input] of limits) input.value = cfg.retrievalLimits?.[key] ?? '';
         updateModeFields();
     }
@@ -204,6 +231,7 @@ export function mountSemanticSection(controller, ui) {
             const value = input.value.trim();
             patch[key] = input.type === 'number' ? (value ? Number(value) : undefined) : value;
         }
+        if (!patch.rerankFormat) delete patch.rerankFormat; // Keep legacy settings inactive until explicitly reconfigured.
         const retrievalLimits = { ...(cfg.retrievalLimits || {}) };
         for (const [key, input] of limits) {
             if (input.value !== '') retrievalLimits[key] = Number(input.value);
@@ -230,14 +258,15 @@ export function mountSemanticSection(controller, ui) {
     ]);
 
     function sync(state) {
+        if ('books' in state) books = state.books || [];
         if (state.config) {
             cfg = state.config;
-            selected = new Set(cfg.enabledBookIds || []);
             enabled.input.checked = Boolean(cfg.enabled);
             const currentMode = MODES.find((item) => item.value === (cfg.mode || 'auto'));
             modeText.textContent = currentMode?.label.split(' · ')[0] || '自动';
         }
-        if ('books' in state) books = state.books || [];
+        selected = new Set(!cfg.booksInitialized && !cfg.enabledBookIds?.length
+            ? books.filter(bookIsActive).map(book => book.bookId) : cfg.enabledBookIds || []);
         if ('booksLoading' in state) loading = Boolean(state.booksLoading);
         if ('booksError' in state) booksError = state.booksError?.message || state.booksError || '';
         renderBooks();

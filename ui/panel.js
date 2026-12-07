@@ -147,18 +147,19 @@ export function mountLoreSensePanel(container, controller) {
     const semantic = mountSemanticSection(controller, ui);
     const record = mountRecordSection(controller, showToast);
     const notes = disclosure('版本更新说明', [
+        el('h3', { text: 'v0.1.4' }),
+        el('ul', {}, [
+            el('li', { text: '语义检索新增可选的「向量检索」和「向量 + 重排」，支持硅基流动等 OpenAI 兼容向量接口。' }),
+            el('li', { text: '移除 Rerank 的聊天模型打分；毛玻璃主题下的面板不会透出后面的文字。' }),
+            el('li', { text: 'Rerank 新增「讯飞星辰重排」，兼容 v2、旧 v1 和完整重排地址。' }),
+            el('li', { text: '语义检索只读取当前聊天生效的世界书；未绑定条目不参与评分，也不会被补入原生扫描。' }),
+            el('li', { text: '扩展界面、管理扩展和魔法棒统一显示 LoreRouter语义世界书。' }),
+        ]),
         el('h3', { text: 'v0.1.3' }),
         el('ul', {}, [
             el('li', { text: '直接打开 LoreRouter 主面板。点面板外或面板右上角即可关闭。' }),
             el('li', { text: 'Decision 情境判断改用单个 API Key。旧配置里填了多个 Key 时，升级后沿用第一个。' }),
             el('li', { text: '规则路由、Rerank、Decision 和意图拆解都可使用 OpenAI 兼容聊天接口。' }),
-        ]),
-        el('h3', { text: 'v0.1.2' }),
-        el('ul', {}, [
-            el('li', { text: '扩展和魔法棒入口统一打开四页签界面。聊天页的状态条已移至本轮记录。' }),
-            el('li', { text: '可以直接搜索、启停和编辑现有放行规则，模型设置合并到同一表单。' }),
-            el('li', { text: '勾选自动扫描出的世界书即可检索。语义命中按条目的原位置注入。' }),
-            el('li', { text: '补全规则路由、语义检索和模型设置的使用说明。' }),
         ]),
     ]);
     const guide = el('div', { className: 'lr-guide' }, [mountUsageGuide(el), notes]);
@@ -175,10 +176,10 @@ export function mountLoreSensePanel(container, controller) {
     }));
     const header = el('header', { className: 'lr-header' }, [
         el('div', { className: 'lr-brand' }, [el('span', { className: 'lr-brand-icon', 'aria-hidden': 'true' }), el('div', {}, [
-            el('h1', { text: 'LoreRouter' }), el('p', { className: 'lr-muted', text: '语义世界书' }),
+            el('h1', { text: 'LoreRouter语义世界书' }),
         ])]),
         el('div', { className: 'lr-actions' }, [
-            button('v0.1.3', () => {
+            button('v0.1.4', () => {
                 activate('guide');
                 notes.open = true;
                 notes.querySelector('summary').focus();

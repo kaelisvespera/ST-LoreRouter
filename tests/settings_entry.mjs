@@ -44,7 +44,7 @@ test('menu cleaner can discover the named LoreRouter drawer and move its setting
     const header = drawer.querySelector('.inline-drawer-header');
     assert.equal(header.tag, 'div');
     assert.equal(header.attrs.role, 'button');
-    assert.equal(header.children[0].textContent, 'LoreRouter 语义世界书');
+    assert.equal(header.children[0].textContent, 'LoreRouter语义世界书');
     assert.equal(header.attrs['aria-controls'], mounted.id);
     assert.equal(drawer.querySelector('.inline-drawer-content'), mounted);
     assert.equal(mounted.style.display, 'none');

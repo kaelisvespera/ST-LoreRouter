@@ -26,6 +26,9 @@ const DEFAULT_CONFIG = {
     timeoutMs: 2500,
     vibeFloor: 0.25,
     scanDepth: 2,
+    embeddingBase: '',
+    embeddingModel: '',
+    embeddingKey: '',
     rerankFormat: 'rerank',
     rerankBase: '',
     rerankKey: '',
@@ -143,7 +146,7 @@ function setRouteVariables(ctx, result) {
     vars['路由激活规则'] = JSON.stringify([...(result?.kept ?? []), ...(result?.linked ?? [])]);
 }
 
-async function prepareRoute(cfg, messages, signal) {
+async function prepareRoute(cfg, messages, signal, readNativeEntries) {
     let { settings } = getRoutingView(cfg);
     if (!settings.enabled) return null;
     if (!settings.endpoint?.trim() || !settings.model?.trim()) {
@@ -160,7 +163,7 @@ async function prepareRoute(cfg, messages, signal) {
     const cancel = () => requestController.abort();
     signal.addEventListener('abort', cancel, { once: true });
     try {
-        const entries = await worldInfoMod.getSortedEntries();
+        const entries = await readNativeEntries();
         if (signal.aborted) return null;
         routingEntries = entries;
         panelView?.syncRoutingSettings(getRoutingView(cfg, entries));
@@ -212,13 +215,6 @@ function refreshBooksList(refresh = false) {
         bookCatalog = catalog.map(({ name, active, sources }) => ({
             bookId: `st:${name}`, bookName: name, active, sources, source: 'st',
         }));
-        const cfg = getConfig();
-        const activeIds = bookCatalog.filter(book => book.active).map(book => book.bookId);
-        if (!cfg.booksInitialized && !cfg.enabledBookIds.length && activeIds.length) {
-            cfg.enabledBookIds = activeIds;
-            cfg.booksInitialized = true;
-            saveSettingsDebounced();
-        }
     }).catch(error => {
         booksError = error?.message || '读取世界书列表失败。';
     }).finally(() => {
@@ -229,27 +225,25 @@ function refreshBooksList(refresh = false) {
     return booksRequest;
 }
 
-async function loadSemanticEntries(cfg, route = null) {
-    if (!cfg.booksInitialized) await refreshBooksList();
-    const entries = [];
-    if (typeof worldInfoMod?.loadWorldInfo !== 'function') return entries;
-    for (const bookId of new Set(cfg.enabledBookIds)) {
-        if (!bookId.startsWith('st:')) continue;
-        const world = bookId.slice(3);
-        try {
-            const raw = await worldInfoMod.loadWorldInfo(world);
-            if (!raw) continue;
-            const book = parseWorldbookJson(raw, { bookId, bookName: world });
-            for (const entry of book.entries) {
-                const key = getRouteKey(world, entry.uid);
-                if (route?.allowedKeys.has(key) || route?.deniedKeys.has(key)) continue;
-                entries.push({ ...entry, _bookSource: 'st', _nativeWorld: world });
-            }
-        } catch (error) {
-            console.warn(`[LoreRouter] Failed loading World Info "${world}":`, error);
-        }
+async function loadSemanticEntries(cfg, route = null, readNativeEntries = () => worldInfoMod?.getSortedEntries?.()) {
+    const allowed = new Set(cfg.enabledBookIds);
+    const selectAllActive = !cfg.booksInitialized && allowed.size === 0;
+    if (!selectAllActive && !allowed.size) return [];
+    const native = await readNativeEntries();
+    if (!Array.isArray(native)) return [];
+    const byWorld = new Map();
+    for (const entry of native) {
+        const world = entry?.world;
+        if (typeof world !== 'string' || !world || entry.uid == null) continue;
+        if (!selectAllActive && !allowed.has('st:' + world)) continue;
+        const key = getRouteKey(world, entry.uid);
+        if (route?.allowedKeys.has(key) || route?.deniedKeys.has(key)) continue;
+        if (!byWorld.has(world)) byWorld.set(world, new Map());
+        if (!byWorld.get(world).has(key)) byWorld.get(world).set(key, entry);
     }
-    return entries;
+    return [...byWorld].flatMap(([world, records]) =>
+        parseWorldbookJson([...records.values()], { bookId: 'st:' + world, bookName: world }).entries
+            .map(entry => ({ ...entry, _bookSource: 'st', _nativeWorld: world })));
 }
 
 /**
@@ -270,18 +264,20 @@ globalThis.loreRouterGenerateInterceptor = async function loreRouterGenerateInte
     panelView?.syncSemanticResult(null);
     let route = null;
     let semanticEntries = [];
+    let nativeEntriesRequest;
+    const readNativeEntries = () => nativeEntriesRequest ??= worldInfoMod?.getSortedEntries?.();
 
     try {
         if (type !== 'impersonate') {
             setRouteVariables(ctx, null);
-            route = await prepareRoute(cfg, messages, signal);
+            route = await prepareRoute(cfg, messages, signal, readNativeEntries);
             if (signal.aborted) return abort(true);
         }
         if (!cfg.enabled) {
             panelView?.syncSemanticResult({ state: 'paused', reason: '语义检索已关闭。' });
             return;
         }
-        const entries = await loadSemanticEntries(cfg, route);
+        const entries = await loadSemanticEntries(cfg, route, readNativeEntries);
         if (signal.aborted) return abort(true);
         if (!entries.length) {
             panelView?.syncSemanticResult({ state: 'done', selected: [], tookMs: 0, modeUsed: 'local', reason: '本轮没有交给语义检索的世界书条目。' });
@@ -380,7 +376,8 @@ function createUiController() {
         },
         onToggleBook(bookId, checked) {
             const cfg = getConfig();
-            const selected = new Set(cfg.enabledBookIds);
+            const selected = new Set(!cfg.booksInitialized && cfg.enabledBookIds.length === 0
+                ? bookCatalog.filter(book => book.active).map(book => book.bookId) : cfg.enabledBookIds);
             if (checked) selected.add(bookId);
             else selected.delete(bookId);
             cfg.enabledBookIds = [...selected];
@@ -425,7 +422,7 @@ function registerSlashCommands() {
         SlashCommandParser.addCommandObject(
             SlashCommand.fromProps({
                 name: 'lorerouter',
-                helpString: 'LoreRouter 语义世界书 /lorerouter open | status | clear | test <文本>',
+                helpString: 'LoreRouter语义世界书 /lorerouter open | status | clear | test <文本>',
                 callback: async (_args, value) => {
                     const input = String(value || '').trim();
                     if (input === 'open') {
@@ -435,7 +432,7 @@ function registerSlashCommands() {
                         }
                         const doc = globalThis.document;
                         if (doc && openSettingsEntry(doc)) return '';
-                        return '打开顶部「扩展」，展开「LoreRouter 语义世界书」。';
+                        return '打开顶部「扩展」，展开「LoreRouter语义世界书」。';
                     }
                     if (input === 'clear') {
                         clearSwipeCache();
@@ -463,7 +460,7 @@ async function initExtension() {
     const dialog = document.createElement('dialog');
     if (typeof dialog.showModal === 'function') {
         dialog.className = 'lr-dialog';
-        dialog.setAttribute('aria-label', 'LoreRouter 语义世界书');
+        dialog.setAttribute('aria-label', 'LoreRouter语义世界书');
         panelView = mountLoreSensePanel(dialog, { ...controller, onClose: () => dialog.close() });
         bindPopupBackdrop(dialog);
         document.body.append(dialog);

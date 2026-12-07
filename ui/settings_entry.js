@@ -32,7 +32,7 @@ export function mountSettingsEntry(doc, mountPanel, launch) {
     header.setAttribute('role', 'button');
     header.tabIndex = 0;
     const title = doc.createElement('b');
-    title.textContent = 'LoreRouter 语义世界书';
+    title.textContent = 'LoreRouter语义世界书';
     const icon = doc.createElement('span');
     icon.className = 'inline-drawer-icon fa-solid fa-circle-chevron-down down';
     icon.setAttribute('aria-hidden', 'true');
@@ -77,7 +77,7 @@ export function mountWandEntry(doc, launch) {
     icon.className = 'fa-solid fa-book-open';
     icon.setAttribute('aria-hidden', 'true');
     const label = doc.createElement('span');
-    label.textContent = 'LoreRouter 语义世界书';
+    label.textContent = 'LoreRouter语义世界书';
     action.append(icon, label);
     action.addEventListener('click', launch);
     action.addEventListener('keydown', event => {

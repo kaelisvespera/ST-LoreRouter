@@ -51,6 +51,7 @@ test('manifest interceptor routes green entries and stages semantic hits at nati
     `);
     await writeFile(join(fixture, 'scripts', 'world-info.js'), `
         import { eventSource, event_types } from '../script.js';
+        import { ctx } from './extensions.js';
         export const world_names = ['Town', 'Harbor'];
         export const selected_world_info = ['Town'];
         export const book = { entries: {
@@ -63,11 +64,13 @@ test('manifest interceptor routes green entries and stages semantic hits at nati
             4: { uid: 4, comment: 'Dock', key: ['dock'], content: 'DOCK_SEMANTIC', constant: false, position: 7, outletName: 'harbor', order: 71 },
             5: { uid: 5, comment: 'Safflower', key: ['safflower'], content: 'OUT_OF_CONTEXT', constant: false },
         } };
-        export const loadWorldInfo = async (name) => name === 'Harbor' ? harbor : book;
+        export const loadWorldInfo = async () => { throw Error('Semantic retrieval must use only native scan entries'); };
         export async function getSortedEntries() {
             const globalLore = Object.values(book.entries).map(entry => ({ ...entry, world: 'Town' }));
-            await eventSource.emit(event_types.WORLDINFO_ENTRIES_LOADED, { globalLore });
-            return structuredClone(globalLore);
+            const chatLore = ctx.chatMetadata.world_info === 'Harbor'
+                ? Object.values(harbor.entries).map(entry => ({ ...entry, world: 'Harbor' })) : [];
+            await eventSource.emit(event_types.WORLDINFO_ENTRIES_LOADED, { globalLore, chatLore });
+            return structuredClone([...globalLore, ...chatLore]);
         }
         export async function scan(text) {
             return (await getSortedEntries()).filter(e => !e.disable &&
@@ -119,10 +122,9 @@ test('manifest interceptor routes green entries and stages semantic hits at nati
     assert.equal(Object.hasOwn(extension_settings.st_lore_router, 'decisionApiKey'), false);
     assert.equal(script.savedSettings, 1);
     const native = await scan('');
-    assert.deepEqual(native.map(entry => entry.comment), ['Archive', 'Map', 'Lantern', 'Dock']);
+    assert.deepEqual(native.map(entry => entry.comment), ['Archive', 'Map', 'Lantern']);
     assert.equal(native[0].depth, 3);
     assert.deepEqual([native[2].position, native[2].depth, native[2].role], [4, 6, 1]);
-    assert.deepEqual([native[3].position, native[3].outletName, native[3].order], [7, 'harbor', 71]);
     assert.equal(book.entries[1].constant, false);
     assert.equal(book.entries[1].useProbability, true);
     assert.equal(book.entries[3].disable, undefined);
@@ -135,7 +137,7 @@ test('manifest interceptor routes green entries and stages semantic hits at nati
     reply = '{"unexpected":true}';
     await interceptor(ctx.chat, 4096, () => {}, 'normal');
     assert.equal(script.savedSettings, 1);
-    assert.deepEqual((await scan('')).map(entry => entry.comment), ['Party', 'Lantern', 'Dock']);
+    assert.deepEqual((await scan('')).map(entry => entry.comment), ['Party', 'Lantern']);
     assert.deepEqual(JSON.parse(ctx.chatMetadata.variables['路由激活规则']), []);
     assert.equal(prompts.size, 0);
 
@@ -169,7 +171,7 @@ test('manifest interceptor routes green entries and stages semantic hits at nati
     });
     await interceptor(ctx.chat, 4096, () => {}, 'normal');
     assert.equal(calls, 4);
-    assert.deepEqual((await scan('')).map(entry => entry.comment), ['Archive', 'Map', 'Party', 'Lantern', 'Dock']);
+    assert.deepEqual((await scan('')).map(entry => entry.comment), ['Archive', 'Map', 'Party', 'Lantern']);
     assert.deepEqual(JSON.parse(ctx.chatMetadata.variables['路由激活规则']), ['Archive', 'Map']);
     assert.deepEqual(extension_settings.st_lore_router.routing, { version: 2 });
 
@@ -179,6 +181,51 @@ test('manifest interceptor routes green entries and stages semantic hits at nati
     assert.equal(Object.hasOwn(extension_settings.st_lore_router, 'decisionKeys'), false);
     assert.equal(Object.hasOwn(extension_settings.st_lore_router, 'decisionApiKey'), false);
     assert.equal(script.savedSettings, 2);
+
+    extension_settings.cultivation_rule_router = {};
+    Object.assign(extension_settings.st_lore_router, {
+        mode: 'rerank', rerankFormat: 'xfyun', rerankBase: 'https://maas-api.cn-huabei-1.xf-yun.com/v2',
+        rerankKey: 'fixture', rerankModel: 'fake-reranker',
+    });
+    const outbound = [];
+    globalThis.fetch = async (url, init) => {
+        assert.equal(url, '/proxy/' + encodeURIComponent('https://maas-api.cn-huabei-1.xf-yun.com/v2/rerank'));
+        assert.equal(init.headers.Authorization, 'Bearer fixture');
+        const body = JSON.parse(init.body);
+        assert.deepEqual(Object.keys(body), ['model', 'query', 'documents']);
+        outbound.push(body);
+        return { ok: true, json: async () => ({ results: body.documents.map((_, index) => ({ index, relevance_score: 0.91 })).reverse() }) };
+    };
+    await eventSource.emit(event_types.CHAT_CHANGED);
+    await interceptor(ctx.chat, 4096, () => {}, 'normal');
+    assert.ok(outbound.length > 0);
+    assert.match(JSON.stringify(outbound), /LANTERN_SEMANTIC/);
+    assert.ok((await scan('')).some(entry => entry.comment === 'Lantern'));
+    assert.doesNotMatch(JSON.stringify(outbound), /DOCK_SEMANTIC|OUT_OF_CONTEXT/);
+    await eventSource.emit(event_types.CHAT_CHANGED);
+    ctx.chatId = 'vector';
+    Object.assign(extension_settings.st_lore_router, { mode: 'embedding', embeddingBase: 'https://api.siliconflow.cn/v1',
+        embeddingKey: 'fake-silicon-key', embeddingModel: 'mock-embedding' });
+    const vectorRequests = [];
+    globalThis.fetch = async (url, init) => {
+        assert.equal(url, '/proxy/' + encodeURIComponent('https://api.siliconflow.cn/v1/embeddings'));
+        const body = JSON.parse(init.body);
+        vectorRequests.push(body);
+        return { ok: true, json: async () => ({ data: body.input.map((_, index) => ({ index, embedding: [1, 0] })) }) };
+    };
+    await interceptor(ctx.chat, 4096, () => {}, 'normal');
+    assert.ok(vectorRequests.length > 0);
+    assert.match(JSON.stringify(vectorRequests), /LANTERN_SEMANTIC/);
+    assert.doesNotMatch(JSON.stringify(vectorRequests), /DOCK_SEMANTIC|OUT_OF_CONTEXT/);
+    await eventSource.emit(event_types.CHAT_CHANGED);
+    ctx.chatId = 'harbor';
+    ctx.chatMetadata = { world_info: 'Harbor' };
+    extension_settings.st_lore_router.mode = 'local';
+    await interceptor(ctx.chat, 4096, () => {}, 'normal');
+    const dock = (await scan('')).find(entry => entry.comment === 'Dock');
+    assert.deepEqual([dock.position, dock.outletName, dock.order], [7, 'harbor', 71]);
+    delete ctx.chatMetadata.world_info;
+    assert.ok(!(await scan('')).some(entry => entry.comment === 'Dock'), 'the final native scan must still own membership');
 });
 
 test('a different semantic pool cannot reuse hits from a pool with the same size', async () => {

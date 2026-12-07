@@ -21,25 +21,8 @@ export function applySemanticHitsToWorldInfo(payload, injectedEntries, route) {
         const key = getRouteKey(world, entry.uid);
         if (route?.allowedKeys?.has(key) || route?.deniedKeys?.has(key)) continue;
 
-        let original = originals.get(key);
-        if (!original) {
-            if (!Array.isArray(payload?.globalLore) || !entry.stPassthrough) continue;
-            const raw = structuredClone(entry.stPassthrough);
-            original = {
-                ...raw,
-                world,
-                uid: raw.uid ?? entry.uid,
-                content: entry.content,
-                position: raw.position ?? entry.position,
-                order: raw.order ?? entry.order,
-                depth: raw.depth ?? entry.depth,
-            };
-            if (original.disable == true) continue;
-            payload.globalLore.push(original);
-            originals.set(key, original);
-        }
-
-        if (original.disable == true || original.constant) continue;
+        const original = originals.get(key);
+        if (!original || original.disable == true || original.constant) continue;
         // The semantic pass already rolled probability. The host still owns placement and scan constraints.
         original.useProbability = false;
         original.constant = true;

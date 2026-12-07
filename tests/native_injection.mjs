@@ -40,26 +40,12 @@ test('semantic winners use the existing native entries and retain position, dept
     assert.deepEqual(entries, original.map((entry) => ({ ...entry, useProbability: false, constant: true })));
 });
 
-test('only winners from inactive native books join the scan and their raw data stays untouched', () => {
-    const entries = [
-        { uid: 4, content: 'selected', position: 7, outletName: 'bulletin', characterFilter: { names: ['Lee'] } },
-        { uid: 5, content: 'not picked', position: 1 },
-    ];
-    const [hit] = semanticHits('Inactive', entries);
+test('an inactive hit cannot create a new entry, even when an active book uses the same UID', () => {
+    const [hit] = semanticHits('Inactive', [{ uid: 4, content: 'selected' }]);
     const existing = { uid: 4, world: 'Active', constant: false, content: 'other book, same UID' };
     const payload = { globalLore: [existing] };
-
     applySemanticHitsToWorldInfo(payload, [hit]);
-    applySemanticHitsToWorldInfo(payload, [hit]);
-
-    assert.equal(payload.globalLore.length, 2);
-    assert.equal(existing.constant, false);
-    const synthetic = payload.globalLore[1];
-    assert.deepEqual(synthetic, {
-        ...entries[0], world: 'Inactive', order: 100, depth: 3, constant: true, useProbability: false,
-    });
-    synthetic.characterFilter.names.push('Changed');
-    assert.deepEqual(hit.entry.stPassthrough.characterFilter.names, ['Lee']);
+    assert.deepEqual(payload, { globalLore: [{ ...existing, constant: false }] });
 });
 
 test('semantic hits respect routed entries and native disabled entries', () => {
