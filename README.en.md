@@ -13,6 +13,12 @@ In TauriTavern or SillyTavern, open **Extensions → Install Extension**. Paste 
 - **本轮记录** shows the latest decision and retrieval results inside LoreRouter. Semantic hits enter the native World Info scan with their original positions, depths, roles and outlets. Native budget, groups and timing still apply.
 - **使用说明** has detailed instructions, examples and the most recent two update notes.
 
+## v0.1.5
+
+- The guide introduces Rerank before the Xingchen configuration.
+- Editing a worldbook entry invalidates stale swipe results.
+- Rerank is limited to three concurrent batches sharing one stage deadline, without reducing the number of candidates.
+
 ## v0.1.4
 
 - Removed chat-model scoring from Rerank and made panel backgrounds readable under frosted-glass themes.

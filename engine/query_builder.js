@@ -276,7 +276,7 @@ export function createTimeoutAbort(parentSignal, timeoutMs) {
         }
     };
 
-    return { signal: controller.signal, cleanup };
+    return { signal: controller.signal, cleanup, abort: reason => controller.abort(reason) };
 }
 
 export function resolveChatEndpoint(endpoint) {

@@ -255,3 +255,58 @@ test('legacy rule import resolves old UID names and keeps the local API key', ()
     assert.equal(result.settings.historyCount, 0);
     assert.deepEqual(result.settings.rules, [{ book: 'Town', name: 'Archive', condition: 'Read', linked: ['Map'] }]);
 });
+
+test('edits to the same worldbook entry invalidate a swipe hit, but unchanged rows still reuse it', async () => {
+    clearSwipeCache();
+    const entry = (content, key) => parseWorldbookJson([{ uid: 7, comment: 'Workshop', content, key }], { bookId: 'scope' }).entries;
+    const opts = { chatMessages: [{ is_user: true, mes: 'harbor bell' }], config: { mode: 'local' }, context: { chatId: 'revision-check' } };
+    const first = await runSemanticWorldbookSearch({ ...opts, entries: entry('Old chart', ['harbor bell']) });
+    assert.equal(first.selected[0].entry.content, 'Old chart');
+    const cached = await runSemanticWorldbookSearch({ ...opts, entries: entry('Old chart', ['harbor bell']) });
+    assert.equal(cached.reused, true);
+    const updated = await runSemanticWorldbookSearch({ ...opts, entries: entry('New chart', ['harbor bell']) });
+    assert.equal(updated.reused, false);
+    assert.equal(updated.selected[0].entry.content, 'New chart');
+    const changedKeys = await runSemanticWorldbookSearch({ ...opts, entries: entry('New chart', ['other place']) });
+    assert.equal(changedKeys.reused, false);
+    assert.deepEqual(changedKeys.selected, []);
+});
+
+test('many rerank batches limit concurrency without dropping any candidates', async () => {
+    const entries = Array.from({length: 24}, (_, i) => ({id: 'burst-' + i, title: 'Fixture ' + i, content: 'Text ' + i}));
+    let active = 0, peak = 0, total = 0;
+    const result = await runSemanticWorldbookSearch({ entries, chatMessages: [{ is_user: true, mes: 'find that object' }],
+        config: { mode: 'rerank', rerankBase: 'https://mock.local/v1', rerankModel: 'mock', rerankChunkSize: 2, bypassCache: true },
+        fetchImpl: async (_url, init) => {
+            active++; peak = Math.max(active, peak);
+            await new Promise(resolve => setTimeout(resolve, 4));
+            active--;
+            const {documents} = JSON.parse(init.body);
+            total += documents.length;
+            return { ok: true, json: async () => ({results: documents.map((_, index) => ({index, relevance_score: 0.9}))}) };
+        },
+    });
+    assert.equal(total, entries.length);
+    assert.equal(result.trace.rerankScored, entries.length);
+    assert.equal(peak, 3);
+});
+
+test('rerank deadline stops queued batches and falls back locally', async () => {
+    const entries = Array.from({length: 20}, (_, i) => ({id: 'timeout-' + i, title: 'Filler ' + i, content: 'Document ' + i,
+        keys: i === 0 ? ['workshop bell'] : []}));
+    let started = 0, aborted = 0;
+    const result = await runSemanticWorldbookSearch({ entries, chatMessages: [{ is_user: true, mes: 'workshop bell' }],
+        config: { mode: 'rerank', rerankBase: 'https://mock.local/v1', rerankModel: 'mock', rerankChunkSize: 2, timeoutMs: 200 },
+        fetchImpl: async (_url, init) => {
+            started++;
+            return new Promise((_, reject) => init.signal.addEventListener('abort', () => {
+                aborted++;
+                reject(init.signal.reason);
+            }, { once: true }));
+        },
+    });
+    assert.equal(started, 3);
+    assert.equal(aborted, 3);
+    assert.equal(result.modeUsed, 'local');
+    assert.ok(result.selected.some(hit => hit.id === 'timeout-0'));
+});

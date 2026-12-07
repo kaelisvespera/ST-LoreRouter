@@ -19,6 +19,7 @@ import { buildRpQuery, rewriteIntentWithLlm, sanitizeSurrogates, resolveOptional
 import { scoreWithEmbeddings } from './embedding.js';
 
 const RERANK_CHUNK_SIZE = 30;
+const RERANK_CONCURRENCY = 3;
 const DECISION_MAX_QUESTIONS = 120;
 const DEFAULT_TIMEOUT_MS = 2500;
 const DEFAULT_SWIPE_CACHE_TTL_MS = 120000;
@@ -40,6 +41,11 @@ const swipeCache = new Map();
 
 export function clearSwipeCache() {
     swipeCache.clear();
+}
+
+function cacheEntryState(entry) {
+    const { content, stPassthrough, ...metadata } = entry;
+    return [content, JSON.stringify([metadata, stPassthrough?.role, stPassthrough?.outletName])];
 }
 
 function getEntryId(entry, idx = 0) {
@@ -625,10 +631,15 @@ export async function runSemanticWorldbookSearch({
         [...mutedSet].sort(),
     ]);
 
-    // 0ms Swipe Cache check
-    if (!config.bypassCache && swipeCache.has(fullCacheKey)) {
-        const cached = swipeCache.get(fullCacheKey);
-        if (Date.now() - cached.ts <= DEFAULT_SWIPE_CACHE_TTL_MS) {
+    // IDs identify the pool, but an edit can keep the same UID while changing eligibility or text.
+    const currentPool = () => [...activeEntries, ...pinned.map(({ entry }) => entry)];
+    const cached = config.bypassCache ? null : swipeCache.get(fullCacheKey);
+    if (cached) {
+        if (Date.now() - cached.ts <= DEFAULT_SWIPE_CACHE_TTL_MS
+            && currentPool().every((entry, i) => {
+                const [content, metadata] = cacheEntryState(entry);
+                return content === cached.pool[i]?.[0] && metadata === cached.pool[i]?.[1];
+            })) {
             return {
                 ...cached.result,
                 tookMs: 0,
@@ -742,17 +753,32 @@ export async function runSemanticWorldbookSearch({
                 headers: config.customHeaders,
             };
             const chunks = Number.isFinite(chunkSize) ? stratifiedChunk(rerankPool, chunkSize) : [rerankPool];
-            const chunkResults = await Promise.all(
-                chunks.map(async (slice) => {
-                    const docs = slice.map((e) => buildScanCardText(e, { charName, userName, maxChars: scanCardMaxChars }));
+            const deadline = createTimeoutAbort(signal, timeoutMs);
+            const chunkResults = new Array(chunks.length);
+            let nextChunk = 0;
+            const worker = async () => {
+                while (nextChunk < chunks.length) {
+                    deadline.signal.throwIfAborted();
+                    const i = nextChunk++;
+                    const slice = chunks[i];
+                    const docs = slice.map(entry => buildScanCardText(entry, { charName, userName, maxChars: scanCardMaxChars }));
                     const hits = await requestRerankApi(semanticQuery, docs, rerankCfg, {
-                        signal,
-                        timeoutMs,
+                        signal: deadline.signal,
+                        timeoutMs: 0,
                         fetchImpl,
                     });
-                    return hits.map((h) => ({ id: slice[h.index].id, score: h.relevanceScore }));
-                })
-            );
+                    deadline.signal.throwIfAborted();
+                    chunkResults[i] = hits.map(hit => ({ id: slice[hit.index].id, score: hit.relevanceScore }));
+                }
+            };
+            try {
+                await Promise.all(Array.from({ length: Math.min(chunks.length, RERANK_CONCURRENCY) }, worker));
+            } catch (error) {
+                deadline.abort(error);
+                throw error;
+            } finally {
+                deadline.cleanup();
+            }
             if (modeUsed === 'embedding_rerank') rerankScoreMap.clear();
             for (const list of chunkResults) {
                 for (const { id, score } of list) {
@@ -1096,13 +1122,13 @@ export async function runSemanticWorldbookSearch({
         },
     };
 
-    // Store in Swipe cache
-    if ((config.rerankFormat === 'xfyun' || requestedMode.startsWith('embedding')) && fallbackNote) return result;
+    // A sandbox run must not seed the generation cache.
+    if (config.bypassCache || ((config.rerankFormat === 'xfyun' || requestedMode.startsWith('embedding')) && fallbackNote)) return result;
     if (swipeCache.size >= MAX_SWIPE_CACHE_ENTRIES) {
         const oldestKey = swipeCache.keys().next().value;
         swipeCache.delete(oldestKey);
     }
-    swipeCache.set(fullCacheKey, { ts: Date.now(), result });
+    swipeCache.set(fullCacheKey, { ts: Date.now(), result, pool: currentPool().map(cacheEntryState) });
 
     return result;
 }

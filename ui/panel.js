@@ -147,6 +147,12 @@ export function mountLoreSensePanel(container, controller) {
     const semantic = mountSemanticSection(controller, ui);
     const record = mountRecordSection(controller, showToast);
     const notes = disclosure('版本更新说明', [
+        el('h3', { text: 'v0.1.5' }),
+        el('ul', {}, [
+            el('li', { text: '使用说明先介绍 Rerank，再介绍「讯飞星辰重排」的配置。' }),
+            el('li', { text: '世界书条目修改后，换回复不再拿旧命中；未改的条目仍可复用缓存。' }),
+            el('li', { text: '重排分批最多同时请求三组；达到整轮时限则回退，不继续排队。' }),
+        ]),
         el('h3', { text: 'v0.1.4' }),
         el('ul', {}, [
             el('li', { text: '语义检索新增可选的「向量检索」和「向量 + 重排」，支持硅基流动等 OpenAI 兼容向量接口。' }),
@@ -154,12 +160,6 @@ export function mountLoreSensePanel(container, controller) {
             el('li', { text: 'Rerank 新增「讯飞星辰重排」，兼容 v2、旧 v1 和完整重排地址。' }),
             el('li', { text: '语义检索只读取当前聊天生效的世界书；未绑定条目不参与评分，也不会被补入原生扫描。' }),
             el('li', { text: '扩展界面、管理扩展和魔法棒统一显示 LoreRouter语义世界书。' }),
-        ]),
-        el('h3', { text: 'v0.1.3' }),
-        el('ul', {}, [
-            el('li', { text: '直接打开 LoreRouter 主面板。点面板外或面板右上角即可关闭。' }),
-            el('li', { text: 'Decision 情境判断改用单个 API Key。旧配置里填了多个 Key 时，升级后沿用第一个。' }),
-            el('li', { text: '规则路由、Rerank、Decision 和意图拆解都可使用 OpenAI 兼容聊天接口。' }),
         ]),
     ]);
     const guide = el('div', { className: 'lr-guide' }, [mountUsageGuide(el), notes]);
@@ -179,7 +179,7 @@ export function mountLoreSensePanel(container, controller) {
             el('h1', { text: 'LoreRouter语义世界书' }),
         ])]),
         el('div', { className: 'lr-actions' }, [
-            button('v0.1.4', () => {
+            button('v0.1.5', () => {
                 activate('guide');
                 notes.open = true;
                 notes.querySelector('summary').focus();
