@@ -96,12 +96,10 @@ dialog#lr-unlock[data-dark] {
     border-radius: 11px;
     min-height: 50px;
 }
-#lr-unlock .lr-unlock-field:focus-within {
-    border-color: var(--accent);
-    box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent);
-}
 #lr-unlock .lr-unlock-field:has([aria-invalid=true]) { border-color: var(--danger); }
 #lr-unlock #lr-unlock-password {
+    -webkit-appearance: none;
+    appearance: none;
     display: block;
     flex: 1 1 0;
     color: var(--ink);
@@ -137,7 +135,11 @@ dialog#lr-unlock[data-dark] {
     text-shadow: none;
     cursor: pointer;
 }
-#lr-unlock #lr-login-mode:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+#lr-unlock :is(#lr-unlock-password, #lr-login-mode, input[type=checkbox]) {
+    outline: none;
+    box-shadow: none;
+    -webkit-tap-highlight-color: transparent;
+}
 #lr-unlock #lr-sync-help { margin: 8px 0 12px; font-size: 13px; }
 #lr-unlock .lr-remember {
     display: flex;
